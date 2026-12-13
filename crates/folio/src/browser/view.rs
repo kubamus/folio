@@ -433,6 +433,22 @@ impl Browser {
                     cx,
                 );
             }));
+        #[cfg(windows)]
+        {
+            panel = panel.on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<FileDrag>, window, cx| {
+                    let viewport = Bounds::new(Point::default(), window.viewport_size());
+                    if event.event.pressed_button == Some(MouseButton::Left)
+                        && !viewport.contains(&event.event.position)
+                    {
+                        let drag = event.drag(cx).clone();
+                        if cx.stop_active_drag(window) {
+                            this.export_drag(drag, cx);
+                        }
+                    }
+                },
+            ));
+        }
         if self.rows.is_empty() {
             let message = if let Some(error) = self.filter_error.as_ref().or(self.error.as_ref()) {
                 error.as_str()
@@ -490,6 +506,39 @@ impl Browser {
         }
         panel
     }
+    #[cfg(windows)]
+    fn export_drag(&mut self, drag: FileDrag, cx: &mut Context<Self>) {
+        // GPUI handles incoming drops on Windows, but its outbound payload
+        // hook is currently only implemented on macOS.
+        let (sender, receiver) = async_channel::bounded(1);
+        let started = std::thread::Builder::new()
+            .name("Folio shell drag".into())
+            .spawn(move || {
+                let paths = drag.items().into_iter().map(|(path, _)| path);
+                let _ = sender.try_send(folio_platform::prepare_drag(paths));
+            });
+        if let Err(error) = started {
+            self.notice = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let Ok(prepared) = receiver.recv().await else {
+                return;
+            };
+            if this.upgrade().is_none() {
+                return;
+            }
+            if let Err(error) = prepared.and_then(folio_platform::start_drag) {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(format!("Could not start the file drag. {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
         let label = if self.directory.skipped() > 0 {

@@ -12,6 +12,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     PROGRESS_CONTINUE,
 };
 
+mod drag;
+pub use drag::{prepare_drag, start_drag};
+
 pub type Recycled = trash::TrashItem;
 
 /// Direct Win32 calls do not apply the standard library's extended path

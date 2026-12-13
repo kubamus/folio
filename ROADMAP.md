@@ -84,7 +84,7 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Virtualize large file views and load directory entries incrementally.
 - [x] Load expensive metadata and thumbnails on demand with bounded caches.
 - [x] Watch visible directories for external file changes; reconcile missed events.
-- [ ] Handle long paths, Unicode, case sensitivity, reserved names, and platform-specific path rules.
+- [x] Handle long paths, Unicode, case sensitivity, reserved names, and platform-specific path rules.
 - [ ] Handle permission errors, locked files, missing files, and disconnected drives.
 - [x] Detect symbolic link loops and avoid unintended traversal or deletion through links.
 - [ ] Preserve relevant timestamps, permissions, extended attributes, ACLs, alternate data streams, and other metadata where supported; report limitations.

@@ -9,7 +9,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
 ] }
-windows = { version = "0.62", features = ["Data_Pdf", "Storage_Streams", "Foundation", "Win32_System_WinRT"] }
+windows = { version = "0.62", features = [
+    "Data_Pdf","Storage_Streams","Foundation","Win32_System_WinRT",
+    "Win32_System_Com","Win32_System_Ole","Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell","Win32_UI_Shell_Common",
+] }
 trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded"] }
 clipboard-win = { version = "5.5", features = ["std"] }
 
