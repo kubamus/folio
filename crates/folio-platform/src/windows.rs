@@ -1,0 +1,300 @@
+use std::{
+    ffi::c_void,
+    fs, io,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+use windows_sys::Win32::Storage::FileSystem::{
+    COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, PROGRESS_CANCEL,
+    PROGRESS_CONTINUE,
+};
+
+pub type Recycled = trash::TrashItem;
+
+pub fn recycle(path: &Path) -> io::Result<Option<Recycled>> {
+    // Identify this exact deletion even if earlier items have the same name.
+    let previous: std::collections::HashSet<_> = trash::os_limited::list()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|item| item.original_path() == path)
+        .map(|item| item.id)
+        .collect();
+    trash::delete(path).map_err(io::Error::other)?;
+    let Ok(items) = trash::os_limited::list() else {
+        return Ok(None);
+    };
+    let mut matching = items
+        .into_iter()
+        .filter(|item| item.original_path() == path && !previous.contains(&item.id));
+    let first = matching.next();
+    Ok(if matching.next().is_none() {
+        first
+    } else {
+        None
+    })
+}
+
+pub fn restore(item: &Recycled) -> io::Result<()> {
+    trash::os_limited::restore_all([item.clone()]).map_err(io::Error::other)
+}
+
+struct CopyProgress<'a> {
+    cancelled: &'a AtomicBool,
+    bytes: &'a AtomicU64,
+    initial: u64,
+}
+
+unsafe extern "system" fn progress(
+    _: i64,
+    transferred: i64,
+    _: i64,
+    _: i64,
+    _: u32,
+    _: u32,
+    _: *mut c_void,
+    _: *mut c_void,
+    data: *const c_void,
+) -> u32 {
+    // CopyFileExW invokes this callback only during the synchronous call below.
+    let state = unsafe { &*data.cast::<CopyProgress>() };
+    state.bytes.store(
+        state.initial.saturating_add(transferred as u64),
+        Ordering::Relaxed,
+    );
+    if state.cancelled.load(Ordering::Relaxed) {
+        PROGRESS_CANCEL
+    } else {
+        PROGRESS_CONTINUE
+    }
+}
+
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    let mut text: Vec<_> = path.as_os_str().encode_wide().collect();
+    if text.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    text.push(0);
+    Ok(text)
+}
+
+pub fn copy_file(
+    source: &Path,
+    target: &Path,
+    cancelled: &AtomicBool,
+    bytes: &AtomicU64,
+) -> io::Result<()> {
+    let (source, target) = (wide(source)?, wide(target)?);
+    let state = CopyProgress {
+        cancelled,
+        bytes,
+        initial: bytes.load(Ordering::Relaxed),
+    };
+    // Preserve native streams and attributes. Both buffers are terminated and
+    // all callback data lives until CopyFileExW returns.
+    let copied = unsafe {
+        CopyFileExW(
+            source.as_ptr(),
+            target.as_ptr(),
+            Some(progress),
+            std::ptr::from_ref(&state).cast(),
+            std::ptr::null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK,
+        )
+    };
+    if copied == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn copy_folder_metadata(source: &Path, target: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+    };
+    let meta = fs::symlink_metadata(source)?;
+    let handle = fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(target)?;
+    handle.set_times(
+        fs::FileTimes::new()
+            .set_modified(meta.modified()?)
+            .set_accessed(meta.accessed()?),
+    )?;
+    fs::set_permissions(target, meta.permissions())
+}
+
+fn effect_format() -> io::Result<u32> {
+    clipboard_win::register_format("Preferred DropEffect")
+        .map(|id| id.get())
+        .ok_or_else(|| io::Error::other("Cannot register the file transfer format"))
+}
+
+pub fn write_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    use clipboard_win::{Clipboard, raw};
+    let effect = effect_format()?;
+    let paths = paths
+        .iter()
+        .map(|p| super::checked_text(p))
+        .collect::<io::Result<Vec<_>>>()?;
+    let _clipboard = Clipboard::new_attempts(10).map_err(io::Error::other)?;
+    clipboard_win::empty().map_err(io::Error::other)?;
+    raw::set_file_list(&paths).map_err(io::Error::other)?;
+    let operation = if cut { 2u32 } else { 1u32 };
+    raw::set_without_clear(effect, &operation.to_le_bytes()).map_err(io::Error::other)
+}
+
+pub fn read_files() -> io::Result<(Vec<PathBuf>, bool)> {
+    use clipboard_win::{Clipboard, raw};
+    let _clipboard = Clipboard::new_attempts(10).map_err(io::Error::other)?;
+    let mut files = vec![];
+    raw::get_file_list_path(&mut files).map_err(io::Error::other)?;
+    let mut effect = vec![];
+    let cut = raw::get_vec(effect_format()?, &mut effect).is_ok()
+        && effect.starts_with(&2u32.to_le_bytes());
+    Ok((files, cut))
+}
+
+pub fn eject(mount: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let drive = super::checked_text(mount)?.trim_end_matches('\\');
+    if drive.len() != 2 || !drive.as_bytes()[0].is_ascii_alphabetic() || !drive.ends_with(':') {
+        return Err(io::Error::other("Use Windows to eject this volume"));
+    }
+    let system = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("Windows directory unavailable"))?;
+    let result = Command::new(PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .creation_flags(0x08000000).env("FOLIO_EJECT_DRIVE",drive)
+        .args(["-NoProfile","-NonInteractive","-Command",
+            "$ErrorActionPreference='Stop'; (New-Object -ComObject Shell.Application).NameSpace(17).ParseName($env:FOLIO_EJECT_DRIVE).InvokeVerb('Eject')"])
+        .status()?;
+    if result.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Windows could not request safe ejection"))
+    }
+}
+
+pub fn pdf_page(path: &Path) -> io::Result<Vec<u8>> {
+    use ::windows::{
+        Data::Pdf::{PdfDocument, PdfPageRenderOptions},
+        Storage::{
+            StorageFile,
+            Streams::{Buffer, DataReader, InMemoryRandomAccessStream, InputStreamOptions},
+        },
+        core::HSTRING,
+    };
+    let render = || -> ::windows::core::Result<Vec<u8>> {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+        let document = PdfDocument::LoadFromFileAsync(&file)?.join()?;
+        let page = document.GetPage(0)?;
+        let size = page.Size()?;
+        let scale = 1024.0 / size.Width.max(size.Height).max(1.0);
+        let options = PdfPageRenderOptions::new()?;
+        options.SetDestinationWidth((size.Width * scale).max(1.0) as u32)?;
+        options.SetDestinationHeight((size.Height * scale).max(1.0) as u32)?;
+        let stream = InMemoryRandomAccessStream::new()?;
+        page.RenderWithOptionsToStreamAsync(&stream, &options)?
+            .join()?;
+        let count = stream.Size()?.min(8 * 1024 * 1024) as u32;
+        let input = stream.GetInputStreamAt(0)?;
+        let buffer = input
+            .ReadAsync(&Buffer::Create(count)?, count, InputStreamOptions::None)?
+            .join()?;
+        let mut bytes = vec![0; buffer.Length()? as usize];
+        DataReader::FromBuffer(&buffer)?.ReadBytes(&mut bytes)?;
+        Ok(bytes)
+    };
+    render().map_err(io::Error::other)
+}
+
+/// Ask the Shell for a type icon only. Looking up the file itself could launch
+/// a thumbnail handler or cause a cloud provider to download the contents.
+pub fn icon(path: &Path, folder: bool) -> io::Result<(u32, u32, Vec<u8>)> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::*,
+        Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
+        UI::{
+            Shell::*,
+            WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx},
+        },
+    };
+    const EDGE: usize = 32;
+    let path = wide(path)?;
+    let attributes = if folder {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    let mut info = SHFILEINFOW::default();
+    let mut bitmap = BITMAPINFO::default();
+    bitmap.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bitmap.bmiHeader.biWidth = EDGE as i32;
+    bitmap.bmiHeader.biHeight = -(EDGE as i32);
+    bitmap.bmiHeader.biPlanes = 1;
+    bitmap.bmiHeader.biBitCount = 32;
+    let mut pixels = std::ptr::null_mut();
+    let mut bytes = vec![0u8; EDGE * EDGE * 4];
+    // The DIB is exactly EDGE² BGRA pixels. Restore the selected bitmap before
+    // deleting the temporary GDI objects and release the owned Shell icon.
+    let drawn = unsafe {
+        if SHGetFileInfoW(
+            path.as_ptr(),
+            attributes,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | SHGFI_LARGEICON,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let image = CreateDIBSection(
+            dc,
+            &bitmap,
+            DIB_RGB_COLORS,
+            &mut pixels,
+            std::ptr::null_mut(),
+            0,
+        );
+        let mut drawn = false;
+        if !dc.is_null() && !image.is_null() && !pixels.is_null() {
+            let previous = SelectObject(dc, image);
+            std::ptr::write_bytes(pixels.cast::<u8>(), 0, bytes.len());
+            drawn = DrawIconEx(
+                dc,
+                0,
+                0,
+                info.hIcon,
+                EDGE as i32,
+                EDGE as i32,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            ) != 0;
+            GdiFlush();
+            std::ptr::copy_nonoverlapping(pixels.cast::<u8>(), bytes.as_mut_ptr(), bytes.len());
+            SelectObject(dc, previous);
+        }
+        if !image.is_null() {
+            DeleteObject(image);
+        }
+        if !dc.is_null() {
+            DeleteDC(dc);
+        }
+        DestroyIcon(info.hIcon);
+        drawn
+    };
+    if !drawn {
+        return Err(io::Error::other("No Shell icon"));
+    }
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok((EDGE as u32, EDGE as u32, bytes))
+}

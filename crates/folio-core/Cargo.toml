@@ -1,0 +1,10 @@
+[package]
+name = "folio-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-platform.workspace = true
+renamore = "0.3"
+tempfile.workspace = true

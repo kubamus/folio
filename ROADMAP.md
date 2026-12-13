@@ -11,18 +11,22 @@ Folio is a fast, reliable, native-feeling file manager for Windows and macOS. It
 - **Progressive complexity:** Keep common actions simple and advanced features discoverable but optional.
 - **Measured releases:** Benchmark and test every phase on both Windows and macOS. Give agents a repeatable, automated way to measure performance and detect regressions.
 
-All items below are planned; unchecked items do not imply that existing code has been inspected. The phases define delivery order, not dates. Platform-dependent features use supported OS APIs where available, with explicit limitations or native delegation where necessary.
+Checked items have an implementation and tests. Unchecked items may be partially implemented. Each phase still requires validation on Windows and macOS before release. The phases define delivery order, not dates. Platform-dependent features use supported OS APIs where available, with explicit limitations or native delegation where necessary.
+
+In Phases 1–5, use familiar platform conventions and straightforward layouts. Fix usability and accessibility issues as they arise. Reserve the full visual and interaction redesign for Phase 6, once the core and advanced workflows are available to review together.
 
 ## Phase 1 — Core file manager (MVP)
 
 **Goal:** Browse local files and perform common file operations safely, with a fast and usable interface on both platforms.
 
+**In progress** — The [first build](README.md) browses local folders in independent windows. It supports folder paths at launch, direct address entry, single selection, hidden-file toggling, and opening files through the OS. File modifications and the remaining views are still planned.
+
 ### Navigation
 
-- [ ] Back, forward, up, and home navigation.
+- [x] Back, forward, up, and home navigation.
 - [ ] Editable breadcrumb address bar with direct path entry and path autocomplete.
 - [ ] Sidebar with home, standard user folders, pinned folders, drives, and mounted volumes.
-- [ ] Navigation history.
+- [x] Navigation history.
 - [ ] Tabs and multiple windows.
 - [ ] Open files and folders using system file associations.
 - [ ] Open paths passed through the command line or OS launch events.
@@ -37,7 +41,7 @@ All items below are planned; unchecked items do not imply that existing code has
 - [ ] Native file and folder icons.
 - [ ] Single, multiple, range, and select-all selection.
 - [ ] Keyboard navigation, type-to-select, and inline rename.
-- [ ] Loading, empty, inaccessible, and error states.
+- [x] Loading, empty, inaccessible, and error states.
 
 ### File operations
 
@@ -54,7 +58,7 @@ All items below are planned; unchecked items do not imply that existing code has
 
 ### Basic search and previews
 
-- [ ] Search and filter the current directory.
+- [x] Search and filter the current directory.
 - [ ] Recursive filename and extension search with incremental results and cancellation.
 - [ ] Filter by size, file type, and date.
 - [ ] Image and text previews.
@@ -75,7 +79,7 @@ All items below are planned; unchecked items do not imply that existing code has
 ### Safety and performance foundation
 
 - [ ] Keep blocking filesystem I/O off the UI thread; bound concurrency and cancel obsolete work.
-- [ ] Virtualize large file views and load directory entries incrementally.
+- [x] Virtualize large file views and load directory entries incrementally.
 - [ ] Load expensive metadata and thumbnails on demand with bounded caches.
 - [ ] Watch visible directories for external file changes; reconcile missed events.
 - [ ] Handle long paths, Unicode, case sensitivity, reserved names, and platform-specific path rules.
@@ -85,7 +89,7 @@ All items below are planned; unchecked items do not imply that existing code has
 - [ ] Make cross-volume moves safe: copy successfully before removing the source.
 - [ ] Handle interrupted transfers without silently losing source data or overwriting valid destinations.
 - [ ] Recognize cloud placeholders and avoid unintended downloads during listing or metadata collection.
-- [ ] Establish automated tests and cross-platform CI.
+- [x] Establish automated tests and cross-platform CI.
 - [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
 - [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
 - [ ] Add a fast benchmark suite for local optimization loops and a broader suite for release validation.
@@ -269,7 +273,33 @@ All items below are planned; unchecked items do not imply that existing code has
 
 **Exit criteria:** Advanced features support real power-user workflows, destructive actions require appropriate safeguards, and benchmark results show no material regressions in routine navigation, search, or startup.
 
-## Phase 6 — Extensibility and continued optimization
+## Phase 6 — Full application redesign
+
+**Goal** — Give Folio a consistent visual identity on Windows and macOS. Redesign complete workflows, from browsing files to recovering from interrupted transfers.
+
+### Human-led design direction
+
+- [ ] Walk through the working app on both platforms. Capture each screen and interaction state, and document where users lose context, miss actions, or struggle to recover.
+- [ ] Have the project owner or a designer lead the visual direction. Use mockups and prototypes to try out representative workflows before implementing the redesign across the app.
+- [ ] Define shared typography, spacing, colors, iconography, layout density, and control states. Document where Windows and macOS conventions differ.
+
+### Redesign and implementation
+
+- [ ] Record a performance baseline on each platform before changing the interface.
+- [ ] Implement reusable controls and styles, then apply them across every window, view, menu, and dialog.
+- [ ] Rework the window layout, sidebar, tabs, panes, toolbars, breadcrumbs, and command palette so users can tell where they are and which items an action will affect.
+- [ ] Redesign file views, selection, search, filters, previews, archives, storage tools, and settings.
+- [ ] Make transfer progress, conflicts, destructive actions, cancellation, and recovery clear. Cover loading, empty, offline, permission-denied, and error states.
+
+### Validation
+
+- [ ] Review before-and-after screenshots on both platforms across themes, display scales, window sizes, and content densities.
+- [ ] Test real workflows with people, including finding a file, moving a selection between panes, and resolving a name conflict. Address problems observed during testing.
+- [ ] Rerun native UI, keyboard, screen-reader, and file-safety tests. Compare performance with the pre-redesign baseline on each platform.
+
+**Exit criteria** — The redesigned app covers every workflow from Phases 1–5. A human review of the running app on both platforms confirms the design direction is reflected throughout. Accessibility, file safety, and performance checks pass.
+
+## Phase 7 — Extensibility and continued optimization
 
 **Goal:** Extend Folio safely and refine it based on real workloads, without bloating the core application.
 
@@ -301,7 +331,7 @@ All items below are planned; unchecked items do not imply that existing code has
 
 ### Benchmark command-line interface
 
-- [ ] Provide a single cross-platform `cargo perf` command (a proposed Cargo alias backed by a Rust benchmark runner).
+- [x] Provide a single cross-platform `cargo perf` command through a Cargo alias backed by a Rust benchmark runner.
 - [ ] Support the following command contract; keep usage documented and stable for agents.
 
 ```sh
@@ -324,7 +354,7 @@ cargo perf run --suite full --output target/perf/full.json
 cargo perf --help
 ```
 
-These are planned commands, not commands verified against an existing implementation. The runner must build or locate the correct release binaries, exclude build time from runtime measurements, launch the real app where needed, and exit with a nonzero status on test failures or confirmed performance-gate failures.
+The [current runner](README.md#measure-the-core) supports these commands for directory enumeration, sorting, and filtering in the release build of the shared core. The full suite currently scales that workload to 100,000 entries. The scenario catalog below describes the complete plan. Real window timings, resource tracking, and the remaining scenarios are still required. The runner must exclude build time from runtime measurements, launch the real app where needed, and exit with a nonzero status on test failures or confirmed performance-gate failures.
 
 ### Benchmark design
 
@@ -359,7 +389,7 @@ These are planned commands, not commands verified against an existing implementa
 | `storage.network`, `storage.cloud` | Navigation latency, cancellation, UI responsiveness, unintended downloads | Phase 3 |
 | `integration.native` | Native icons, context menus, preview and metadata latency | Phase 4 |
 | `workflow.bulk`, `storage.scan` | Bulk operation and disk analysis throughput, responsiveness | Phases 2 and 5 |
-| `extensions.overhead` | Startup, navigation, memory and latency with extensions enabled | Phase 6 |
+| `extensions.overhead` | Startup, navigation, memory and latency with extensions enabled | Phase 7 |
 
 ### Results and regression checks
 

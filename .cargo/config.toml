@@ -1,0 +1,2 @@
+[alias]
+perf = "run --quiet --release --package folio-perf --"
