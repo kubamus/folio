@@ -269,3 +269,34 @@ fn guarded_removal_rejects_replaced_items() {
         b"changed after confirmation opened"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn copy_and_rename_beyond_legacy_windows_path_limit() {
+    let root = tempdir().unwrap();
+    let mut parent = root.path().to_owned();
+    for _ in 0..6 {
+        parent.push("a".repeat(55));
+    }
+    fs::create_dir_all(&parent).unwrap();
+    let from = parent.join("报告.txt");
+    let to = parent.join("copy.txt");
+    fs::write(&from, b"record").unwrap();
+    let progress = Progress::default();
+    Operation::Copy {
+        from: from.clone(),
+        to: to.clone(),
+    }
+    .run(Conflict::Ask, &progress)
+    .unwrap();
+    let renamed = parent.join("Łódź.txt");
+    Operation::Move {
+        from: to.clone(),
+        to: renamed.clone(),
+    }
+    .run(Conflict::Ask, &progress)
+    .unwrap();
+    assert_eq!(fs::read(renamed).unwrap(), b"record");
+    assert_eq!(fs::read(from).unwrap(), b"record");
+    assert!(!to.exists());
+}

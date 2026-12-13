@@ -14,6 +14,50 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub type Recycled = trash::TrashItem;
 
+/// Direct Win32 calls do not apply the standard library's extended path
+/// conversion. Preserve the final component, including links, without resolving
+/// it through the filesystem or converting a native name to UTF-8.
+pub fn extended_path(path: &Path) -> io::Result<std::borrow::Cow<'_, Path>> {
+    use std::{
+        borrow::Cow,
+        ffi::OsString,
+        path::{Component, Prefix},
+    };
+    if path.as_os_str().len() < 260 {
+        return Ok(Cow::Borrowed(path));
+    }
+    let absolute = std::path::absolute(path)?;
+    let mut parts = absolute.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let mut result = match prefix.kind() {
+        Prefix::Disk(_) => {
+            let mut drive = OsString::from(r"\\?\");
+            drive.push(prefix.as_os_str());
+            drive.push(r"\");
+            PathBuf::from(drive)
+        }
+        Prefix::UNC(server, share) => {
+            let mut network = OsString::from(r"\\?\UNC\");
+            network.push(server);
+            network.push(r"\");
+            network.push(share);
+            PathBuf::from(network)
+        }
+        Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..) => return Ok(Cow::Owned(absolute)),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    for component in parts {
+        match component {
+            Component::Normal(name) => result.push(name),
+            Component::RootDir => {}
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    Ok(Cow::Owned(result))
+}
+
 pub fn recycle(path: &Path) -> io::Result<Option<Recycled>> {
     // Identify this exact deletion even if earlier items have the same name.
     let previous: std::collections::HashSet<_> = trash::os_limited::list()
@@ -86,7 +130,8 @@ pub fn copy_file(
     cancelled: &AtomicBool,
     bytes: &AtomicU64,
 ) -> io::Result<()> {
-    let (source, target) = (wide(source)?, wide(target)?);
+    let source = wide(&extended_path(source)?)?;
+    let target = wide(&extended_path(target)?)?;
     let state = CopyProgress {
         cancelled,
         bytes,

@@ -24,3 +24,6 @@ image = { workspace = true, features = ["tiff"] }
 tempfile.workspace = true
 libc = "0.2"
 renamore = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true

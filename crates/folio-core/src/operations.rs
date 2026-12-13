@@ -11,7 +11,16 @@ use std::{
 };
 
 use folio_platform::{Recycled, is_redirect};
+#[cfg(not(windows))]
 use renamore::rename_exclusive;
+
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    renamore::rename_exclusive(
+        folio_platform::extended_path(from)?,
+        folio_platform::extended_path(to)?,
+    )
+}
 
 #[derive(Default)]
 pub struct Progress {
