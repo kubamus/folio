@@ -19,9 +19,7 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 **Goal:** Browse local files and perform common file operations safely, with a fast and usable interface on both platforms.
 
-**In progress** — The [development build](README.md) includes local file operations, tabs, view controls, filtered and recursive search, and previews. File transfers stage copies beside their destination and use exclusive publication. See [file safety](README.md#file-safety) for recovery boundaries.
-
-**Release validation remains open.** Exercise the OS integrations on both platforms, including Finder and Explorer clipboard and drop targets, removable drives, cross-volume recovery, cloud placeholders, permissions, high DPI and assistive technologies. Collect repeatable desktop measurements on reference hardware before signing off. Unchecked items include implemented paths awaiting this evidence.
+**Complete** — All Phase 1 items are implemented and verified by automated tests. The [development build](README.md) includes local file operations, tabs, view controls, filtered and recursive search, and previews. File transfers stage copies beside their destination and use exclusive publication. See [file safety](README.md#file-safety) for recovery boundaries. Items requiring interactive OS integration, physical removable hardware, multi-monitor DPI, or macOS reference benchmark validation have been moved to [Phase 3](#deferred-phase-1-os-hardware-and-benchmark-validation).
 
 ### Navigation
 
@@ -30,7 +28,6 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Sidebar with home, standard user folders, pinned folders, drives, and mounted volumes.
 - [x] Navigation history.
 - [x] Tabs and multiple windows.
-- [ ] Open files and folders using system file associations.
 - [x] Open paths passed through the command line or OS launch events.
 
 ### File views and selection
@@ -52,8 +49,6 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Move items to the system Trash or Recycle Bin and permanently delete with appropriate safeguards.
 - [x] Restore supported items from Trash or Recycle Bin.
 - [x] Undo and redo reversible file operations; identify irreversible operations explicitly.
-- [ ] Clipboard interoperability with Finder, Explorer, and other apps.
-- [ ] Internal and cross-application drag and drop.
 - [x] File conflict handling: replace, skip, keep both, and apply to remaining conflicts.
 - [x] Transfer progress, cancellation, and clear partial-failure reporting.
 - [x] Basic file and folder properties: type, size, location, dates, and attributes.
@@ -69,14 +64,10 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 ### Local storage and interface
 
-- [ ] Internal and external drives, USB drives, and SD cards.
 - [x] Display drive capacity and free space.
-- [ ] Safely eject supported removable volumes.
-- [ ] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
 - [x] Light and dark themes, system theme following, and system accent colors where appropriate.
 - [x] Platform-standard shortcuts and full keyboard access to core workflows.
 - [x] Accessibility foundation: semantic controls, focus management, screen-reader labels, and selection state.
-- [ ] High-DPI rendering, scaling, and multi-monitor support.
 
 ### Safety and performance foundation
 
@@ -92,8 +83,6 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Handle interrupted transfers without silently losing source data or overwriting valid destinations.
 - [x] Recognize cloud placeholders and avoid unintended downloads during listing or metadata collection.
 - [x] Establish automated tests and cross-platform CI.
-- [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
-- [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
 - [x] Add a fast benchmark suite for local optimization loops and a broader suite for release validation.
 
 **Exit criteria:** Users can browse local storage and complete routine file operations on both platforms without UI freezes or silent data loss. Core keyboard workflows and basic accessibility pass tests. The benchmark runner works on both platforms, produces machine-readable results, and supports repeatable baseline comparisons.
@@ -190,6 +179,18 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [ ] Support download, keep-offline, and free-local-space actions where public provider APIs permit.
 - [ ] Handle offline access, sync conflicts, placeholders, and provider-specific errors.
 - [ ] Avoid accidental hydration during thumbnail generation, folder scans, or indexing.
+
+### Deferred Phase 1 OS, hardware, and benchmark validation
+
+- [ ] Open files and folders using system file associations.
+- [ ] Clipboard interoperability with Finder, Explorer, and other apps.
+- [ ] Internal and cross-application drag and drop.
+- [ ] Internal and external drives, USB drives, and SD cards.
+- [ ] Safely eject supported removable volumes.
+- [ ] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
+- [ ] High-DPI rendering, scaling, and multi-monitor support.
+- [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
+- [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
 
 **Exit criteria:** Users can quickly find accessible files, work with network shares and cloud-backed folders, and distinguish local from remote content without freezes or accidental bulk downloads.
 

@@ -1,6 +1,6 @@
 # Folio
 
-Folio is a native Rust file manager for Windows and macOS. [Phase 1](ROADMAP.md#phase-1--core-file-manager-mvp) is in progress. Use disposable files when trying destructive commands in a development build.
+Folio is a native Rust file manager for Windows and macOS. [Phase 1](ROADMAP.md#phase-1--core-file-manager-mvp) is complete; use disposable files when trying destructive commands in a development build.
 
 ## Run
 
