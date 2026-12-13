@@ -117,6 +117,12 @@ fn date(text: &str) -> Option<SystemTime> {
 
 impl Query {
     fn parse(value: &str) -> io::Result<Self> {
+        if !value.contains(':') {
+            return Ok(Self {
+                name: value.to_owned(),
+                ..Default::default()
+            });
+        }
         let mut query = Self::default();
         let mut words = vec![];
         for word in value.split_whitespace() {

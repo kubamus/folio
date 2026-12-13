@@ -33,3 +33,15 @@ jobs:
       - run: cargo build --release --locked -p folio
       - name: Validate core benchmarks without timing gates
         run: cargo perf run --suite smoke --output target/perf/smoke.json
+      - name: Verify native transfer results
+        run: cargo perf run --suite operations --warmups 1 --repetitions 3 --output target/perf/operations.json
+      - name: Exercise the macOS window and measure frame callbacks
+        if: runner.os == 'macOS'
+        run: cargo perf run --suite desktop --output target/perf/desktop.json
+      - name: Retain measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-${{ matrix.os }}
+          path: target/perf/*.json
+          if-no-files-found: warn

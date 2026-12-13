@@ -10,10 +10,10 @@ use std::{
 
 use super::{Browser, TabChanged, projection::bytes, selection::SelectedFiles};
 use async_channel::Sender;
-use folio_core::operations::{self, Conflict, Operation, Progress, Undo};
+use folio_core::operations::{self, Conflict, Operation, Progress, Removal, Undo};
 use gpui_kit::{
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -37,7 +37,8 @@ pub(super) struct Editor {
 }
 
 struct Deletion {
-    selection: SelectedFiles,
+    items: Option<Vec<Removal>>,
+    _preparation: Task<()>,
     permanent: bool,
     label: String,
 }
@@ -67,6 +68,10 @@ pub(super) struct Commands {
 }
 
 impl Commands {
+    pub(super) fn dismiss_editor(&mut self) {
+        self.editing = None;
+        self.deletion = None;
+    }
     pub fn busy(&self) -> bool {
         self.transfer.is_some()
     }
@@ -98,7 +103,7 @@ pub(super) enum Request {
     Duplicate(SelectedFiles),
     Paste(PathBuf),
     Drop(Vec<PathBuf>, PathBuf, bool),
-    Remove(SelectedFiles, bool),
+    Remove(Vec<Removal>),
     History(Vec<Undo>),
 }
 
@@ -121,15 +126,9 @@ impl Request {
                     })
                 })
                 .collect()),
-            Self::Remove(selection, permanent) => Ok(selection
-                .items()
-                .map(|(path, _)| {
-                    Work::Forward(if permanent {
-                        Operation::DeletePermanently(path)
-                    } else {
-                        Operation::Recycle(path)
-                    })
-                })
+            Self::Remove(items) => Ok(items
+                .into_iter()
+                .map(|item| Work::Forward(Operation::RemoveConfirmed(item)))
                 .collect()),
             Self::Paste(folder) => {
                 let (paths, cut) = folio_platform::read_files()?;
@@ -399,8 +398,32 @@ impl Browser {
         } else {
             format!("{count} items in “{}”", self.path().display())
         };
+        let prepare = cx.background_spawn(async move {
+            selection
+                .items()
+                .map(|(path, _)| Removal::prepare(path, permanent))
+                .collect::<io::Result<Vec<_>>>()
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = prepare.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(items) => {
+                        if let Some(prompt) = &mut this.commands.deletion {
+                            prompt.items = Some(items);
+                        }
+                    }
+                    Err(error) => {
+                        this.commands.deletion = None;
+                        this.notice = Some(format!("Could not verify the selection. {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        });
         self.commands.deletion = Some(Deletion {
-            selection,
+            items: None,
+            _preparation: task,
             permanent,
             label,
         });
@@ -600,15 +623,18 @@ impl Browser {
                     .child(
                         Button::new("confirm-delete")
                             .danger()
+                            .disabled(deletion.items.is_none())
                             .small()
                             .label(verb)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(deletion) = this.commands.deletion.take() {
+                                if let Some(items) = this
+                                    .commands
+                                    .deletion
+                                    .take()
+                                    .and_then(|deletion| deletion.items)
+                                {
                                     this.focus.focus(window, cx);
-                                    this.run(
-                                        Request::Remove(deletion.selection, deletion.permanent),
-                                        cx,
-                                    );
+                                    this.run(Request::Remove(items), cx);
                                 }
                             })),
                     )
@@ -642,8 +668,16 @@ impl Browser {
                     }),
                 ));
             }
-            return Some(v_flex().child(div().px_3().text_sm().child(format!("{} already exists. Replace moves the old file to trash and cannot be undone automatically.",collision.path.display())))
-                .child(choices.child(cancel)).into_any_element());
+            let message = format!(
+                "{} already exists. Replace moves the old file to trash and cannot be undone automatically.",
+                collision.path.display()
+            );
+            return Some(
+                v_flex()
+                    .child(div().px_3().text_sm().child(message))
+                    .child(choices.child(cancel))
+                    .into_any_element(),
+            );
         }
         if let Some(transfer) = &self.commands.transfer {
             let done = transfer.completed.load(Ordering::Relaxed);

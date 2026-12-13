@@ -460,7 +460,9 @@ impl Browser {
                     uniform_list(
                         "file-rows",
                         self.rows.len().div_ceil(columns),
-                        cx.processor(move |this, visible: Range<usize>, _, cx| {
+                        cx.processor(move |this, visible: Range<usize>, _window, cx| {
+                            #[cfg(feature = "native-benchmark")]
+                            this.measure_frame(visible.clone(), _window, cx);
                             this.request_media(visible.start * columns..visible.end * columns, cx);
                             visible
                                 .map(|line| {

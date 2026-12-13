@@ -28,7 +28,7 @@ pub(super) fn run(
         .prefix(".folio-transfer-")
         .tempdir_in(parent)?;
     let staged = staging.path().join("content");
-    let mut copied = Vec::new();
+    let mut copied = moving.then(Vec::new);
     copy_tree(source, &staged, 0, progress, &mut copied)?;
     progress.check()?;
 
@@ -60,7 +60,7 @@ pub(super) fn run(
         // The destination is complete. A cancellation or a concurrent change
         // leaves both copies in place. Never recursively erase the source tree.
         let finish = || -> io::Result<()> {
-            for (path, stamp) in copied.into_iter().rev() {
+            for (path, stamp) in copied.into_iter().flatten().rev() {
                 progress.check()?;
                 stamp.verify(&path)?;
             }
@@ -95,7 +95,7 @@ fn copy_tree(
     target: &Path,
     depth: usize,
     progress: &Progress,
-    copied: &mut Vec<(PathBuf, Stamp)>,
+    copied: &mut Option<Vec<(PathBuf, Stamp)>>,
 ) -> io::Result<()> {
     progress.check()?;
     if depth > 256 {
@@ -135,6 +135,8 @@ fn copy_tree(
         return Err(invalid("Special files cannot be copied"));
     }
     stamp.verify(source)?;
-    copied.push((source.to_owned(), stamp));
+    if let Some(paths) = copied {
+        paths.push((source.to_owned(), stamp));
+    }
     Ok(())
 }

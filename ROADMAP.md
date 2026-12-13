@@ -19,80 +19,82 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 **Goal:** Browse local files and perform common file operations safely, with a fast and usable interface on both platforms.
 
-**In progress** — The [first build](README.md) browses local folders in independent windows. It supports folder paths at launch, direct address entry, single selection, hidden-file toggling, and opening files through the OS. File modifications and the remaining views are still planned.
+**In progress** — The [development build](README.md) includes local file operations, tabs, view controls, filtered and recursive search, and previews. File transfers stage copies beside their destination and use exclusive publication. See [file safety](README.md#file-safety) for recovery boundaries.
+
+**Release validation remains open.** Exercise the OS integrations on both platforms, including Finder and Explorer clipboard and drop targets, removable drives, cross-volume recovery, cloud placeholders, permissions, high DPI and assistive technologies. Collect repeatable desktop measurements on reference hardware before signing off. Unchecked items include implemented paths awaiting this evidence.
 
 ### Navigation
 
 - [x] Back, forward, up, and home navigation.
-- [ ] Editable breadcrumb address bar with direct path entry and path autocomplete.
-- [ ] Sidebar with home, standard user folders, pinned folders, drives, and mounted volumes.
+- [x] Editable breadcrumb address bar with direct path entry and path autocomplete.
+- [x] Sidebar with home, standard user folders, pinned folders, drives, and mounted volumes.
 - [x] Navigation history.
-- [ ] Tabs and multiple windows.
+- [x] Tabs and multiple windows.
 - [ ] Open files and folders using system file associations.
 - [ ] Open paths passed through the command line or OS launch events.
 
 ### File views and selection
 
-- [ ] List, details, and grid/icon views.
-- [ ] Sort by name, type, size, and date.
-- [ ] Group files by supported properties.
-- [ ] Customizable details columns and adjustable icon sizes.
-- [ ] Toggle hidden files and file extensions.
-- [ ] Native file and folder icons.
-- [ ] Single, multiple, range, and select-all selection.
-- [ ] Keyboard navigation, type-to-select, and inline rename.
+- [x] List, details, and grid/icon views.
+- [x] Sort by name, type, size, and date.
+- [x] Group files by supported properties.
+- [x] Customizable details columns and adjustable icon sizes.
+- [x] Toggle hidden files and file extensions.
+- [x] Native file and folder icons.
+- [x] Single, multiple, range, and select-all selection.
+- [x] Keyboard navigation, type-to-select, and inline rename.
 - [x] Loading, empty, inaccessible, and error states.
 
 ### File operations
 
-- [ ] Create files and folders.
-- [ ] Copy, cut, paste, move, rename, and duplicate files and folders.
-- [ ] Move items to the system Trash or Recycle Bin and permanently delete with appropriate safeguards.
-- [ ] Restore supported items from Trash or Recycle Bin.
-- [ ] Undo and redo reversible file operations; identify irreversible operations explicitly.
+- [x] Create files and folders.
+- [x] Copy, cut, paste, move, rename, and duplicate files and folders.
+- [x] Move items to the system Trash or Recycle Bin and permanently delete with appropriate safeguards.
+- [x] Restore supported items from Trash or Recycle Bin.
+- [x] Undo and redo reversible file operations; identify irreversible operations explicitly.
 - [ ] Clipboard interoperability with Finder, Explorer, and other apps.
 - [ ] Internal and cross-application drag and drop.
-- [ ] File conflict handling: replace, skip, keep both, and apply to remaining conflicts.
-- [ ] Transfer progress, cancellation, and clear partial-failure reporting.
-- [ ] Basic file and folder properties: type, size, location, dates, and attributes.
+- [x] File conflict handling: replace, skip, keep both, and apply to remaining conflicts.
+- [x] Transfer progress, cancellation, and clear partial-failure reporting.
+- [x] Basic file and folder properties: type, size, location, dates, and attributes.
 
 ### Basic search and previews
 
 - [x] Search and filter the current directory.
-- [ ] Recursive filename and extension search with incremental results and cancellation.
-- [ ] Filter by size, file type, and date.
-- [ ] Image and text previews.
-- [ ] PDF previews using a suitable renderer or supported OS integration.
-- [ ] File thumbnails with generic icon fallback.
+- [x] Recursive filename and extension search with incremental results and cancellation.
+- [x] Filter by size, file type, and date.
+- [x] Image and text previews.
+- [x] PDF previews using a suitable renderer or supported OS integration.
+- [x] File thumbnails with generic icon fallback.
 
 ### Local storage and interface
 
 - [ ] Internal and external drives, USB drives, and SD cards.
-- [ ] Display drive capacity and free space.
+- [x] Display drive capacity and free space.
 - [ ] Safely eject supported removable volumes.
 - [ ] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
 - [ ] Light and dark themes, system theme following, and system accent colors where appropriate.
 - [ ] Platform-standard shortcuts and full keyboard access to core workflows.
-- [ ] Accessibility foundation: semantic controls, focus management, screen-reader labels, and selection state.
+- [x] Accessibility foundation: semantic controls, focus management, screen-reader labels, and selection state.
 - [ ] High-DPI rendering, scaling, and multi-monitor support.
 
 ### Safety and performance foundation
 
-- [ ] Keep blocking filesystem I/O off the UI thread; bound concurrency and cancel obsolete work.
+- [x] Keep blocking filesystem I/O off the UI thread; bound concurrency and cancel obsolete work.
 - [x] Virtualize large file views and load directory entries incrementally.
-- [ ] Load expensive metadata and thumbnails on demand with bounded caches.
-- [ ] Watch visible directories for external file changes; reconcile missed events.
+- [x] Load expensive metadata and thumbnails on demand with bounded caches.
+- [x] Watch visible directories for external file changes; reconcile missed events.
 - [ ] Handle long paths, Unicode, case sensitivity, reserved names, and platform-specific path rules.
 - [ ] Handle permission errors, locked files, missing files, and disconnected drives.
-- [ ] Detect symbolic link loops and avoid unintended traversal or deletion through links.
+- [x] Detect symbolic link loops and avoid unintended traversal or deletion through links.
 - [ ] Preserve relevant timestamps, permissions, extended attributes, ACLs, alternate data streams, and other metadata where supported; report limitations.
 - [ ] Make cross-volume moves safe: copy successfully before removing the source.
-- [ ] Handle interrupted transfers without silently losing source data or overwriting valid destinations.
+- [x] Handle interrupted transfers without silently losing source data or overwriting valid destinations.
 - [ ] Recognize cloud placeholders and avoid unintended downloads during listing or metadata collection.
 - [x] Establish automated tests and cross-platform CI.
 - [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
 - [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
-- [ ] Add a fast benchmark suite for local optimization loops and a broader suite for release validation.
+- [x] Add a fast benchmark suite for local optimization loops and a broader suite for release validation.
 
 **Exit criteria:** Users can browse local storage and complete routine file operations on both platforms without UI freezes or silent data loss. Core keyboard workflows and basic accessibility pass tests. The benchmark runner works on both platforms, produces machine-readable results, and supports repeatable baseline comparisons.
 
@@ -332,7 +334,7 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 ### Benchmark command-line interface
 
 - [x] Provide a single cross-platform `cargo perf` command through a Cargo alias backed by a Rust benchmark runner.
-- [ ] Support the following command contract; keep usage documented and stable for agents.
+- [x] Support the following command contract; keep usage documented and stable for agents.
 
 ```sh
 # Fast feedback for routine changes
@@ -354,14 +356,14 @@ cargo perf run --suite full --output target/perf/full.json
 cargo perf --help
 ```
 
-The [current runner](README.md#measure-the-core) supports these commands for directory enumeration, sorting, and filtering in the release build of the shared core. The full suite currently scales that workload to 100,000 entries. The scenario catalog below describes the complete plan. Real window timings, resource tracking, and the remaining scenarios are still required. The runner must exclude build time from runtime measurements, launch the real app where needed, and exit with a nonzero status on test failures or confirmed performance-gate failures.
+The [current runner](README.md#benchmarks) keeps smoke and full comparable at 10,000 and 100,000 entries. Run `cargo perf run --suite operations` for validated transfers, `cargo perf run --suite desktop` for a native GPUI window, and `cargo perf run --scenario concurrent.io` to repeat the window workflow during background copies. Desktop measurements end at a GPUI frame callback. The catalog below remains the release specification. Controlled cache state, physical frame presentation, calibrated hardware profiles, long-duration resource stress, and the full reference baselines remain open.
 
 ### Benchmark design
 
 - [ ] Generate deterministic, isolated fixture directories with fixed seeds: 100, 1,000, 10,000, 100,000, and 1,000,000 entries; include nested folders, mixed file sizes, images, and varied filenames. Generate fixtures outside measured intervals and validate their contents.
-- [ ] Provide a small smoke suite that targets a runtime under one minute on reference hardware, a focused single-scenario mode, and a full suite for larger and slower workloads.
+- [x] Provide a small smoke suite that targets a runtime under one minute on reference hardware, a focused single-scenario mode, and a full suite for larger and slower workloads.
 - [ ] Add microbenchmarks for filesystem enumeration, sorting, filtering, indexing, thumbnail decoding, and other hot paths as they are implemented.
-- [ ] Add end-to-end benchmarks that drive the real GPUI application through deterministic actions and measure actual rendered, usable UI states rather than only internal function completion. Do not count headless or mocked rendering as proof of UI performance.
+- [x] Add end-to-end benchmarks that drive the real GPUI application through deterministic actions and measure actual rendered, usable UI states rather than only internal function completion. Do not count headless or mocked rendering as proof of UI performance.
 - [ ] Instrument process launch, first interactive frame, directory request, first usable list, full listing, input handling, frame presentation (where measurable), search results, thumbnail readiness, and file-operation completion. Use a monotonic clock and keep instrumentation overhead low.
 - [ ] Measure frame-time distributions, input-to-visible-response latency, missed frame budgets, CPU, peak and steady-state memory, and applicable throughput. Use platform-supported metrics and clearly label their semantics.
 - [ ] Automate controlled idle, navigation, scrolling, typing, preview, and transfer workloads, including interaction during concurrent background work and slow I/O.

@@ -2,7 +2,7 @@ use super::Browser;
 use folio_core::{Directory, EntryKind};
 use gpui_kit::*;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -27,6 +27,9 @@ impl Selection {
     }
 
     pub(super) fn count(&self) -> usize {
+        if self.range.is_none() {
+            return self.toggled.len();
+        }
         let count = self.range.map_or(0, |(start, end)| end - start + 1);
         let removed = self
             .toggled
@@ -39,10 +42,23 @@ impl Selection {
         count + self.toggled.len() - 2 * removed
     }
 
-    pub(super) fn reconcile(&mut self, cursor: Option<usize>, _rows: &[usize]) {
+    pub(super) fn reconcile(&mut self, cursor: Option<usize>) {
         self.anchor = cursor;
         self.range = cursor.map(|id| (id, id));
         self.toggled = Arc::default();
+    }
+
+    pub(super) fn restore(&mut self, positions: BTreeSet<usize>, cursor: Option<usize>) {
+        if let (Some(&first), Some(&last)) = (positions.first(), positions.last())
+            && last - first + 1 == positions.len()
+        {
+            self.range = Some((first, last));
+            self.toggled = Arc::default();
+        } else {
+            self.range = None;
+            self.toggled = Arc::new(positions);
+        }
+        self.anchor = cursor;
     }
 }
 
@@ -56,7 +72,17 @@ pub(super) struct SelectedFiles {
 }
 
 impl SelectedFiles {
-    pub fn items(&self) -> impl Iterator<Item = (PathBuf, bool)> + '_ {
+    /// Rebuild sparse selection on the worker when a filter or sort changes
+    /// positions. A raw entry ID only lives for the duration of one scan.
+    pub fn positions_in(&self, rows: &[usize]) -> BTreeSet<usize> {
+        let selected: HashSet<_> = self.indices().map(|position| self.rows[position]).collect();
+        rows.iter()
+            .enumerate()
+            .filter_map(|(position, id)| selected.contains(id).then_some(position))
+            .collect()
+    }
+
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
         let range = self.range.map_or(0..0, |(start, end)| start..end + 1);
         range
             .clone()
@@ -67,6 +93,10 @@ impl SelectedFiles {
                     .copied()
                     .filter(move |index| !range.contains(index)),
             )
+    }
+
+    pub fn items(&self) -> impl Iterator<Item = (PathBuf, bool)> + '_ {
+        self.indices()
             .filter_map(|index| self.rows.get(index))
             .map(|&id| {
                 let entry = self.directory.entry(id);
@@ -112,9 +142,13 @@ impl Browser {
             }
             selection.anchor = Some(row);
         } else {
-            selection.reconcile(Some(row), &self.rows);
+            selection.reconcile(Some(row));
         }
-        self.cursor = Some(row);
+        self.cursor = if selection.contains(row) {
+            Some(row)
+        } else {
+            self.selected_files().indices().next()
+        };
         self.scroll
             .scroll_to_item(row / self.columns, ScrollStrategy::Nearest);
         self.update_preview(cx);

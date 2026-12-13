@@ -2,6 +2,7 @@
 
 mod measure;
 mod report;
+mod workloads;
 
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
@@ -12,6 +13,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "\
 cargo perf run --suite smoke|full [--output FILE]
 cargo perf run --scenario navigation.large [--entries N] [--output FILE]
+cargo perf run --suite desktop|operations [--warmups N] [--repetitions N] [--output FILE]
+cargo perf run --scenario concurrent.io|transfer.small_files|transfer.large_files [--output FILE]
 cargo perf compare --baseline FILE --candidate FILE
 
 Smoke uses 10,000 entries. Full uses 100,000. The focused run accepts
@@ -52,6 +55,18 @@ fn execute() -> Result<()> {
         "run" => {
             let suite = options.remove("--suite");
             let scenario = options.remove("--scenario");
+            let workload = match (suite.as_deref(), scenario.as_deref()) {
+                (Some("desktop"), None) => "desktop",
+                (Some("operations"), None) => "operations",
+                (
+                    None,
+                    Some(
+                        name @ ("transfer.small_files" | "transfer.large_files" | "concurrent.io"),
+                    ),
+                ) => name,
+                _ => "navigation.large",
+            };
+            let desktop = matches!(workload, "desktop" | "concurrent.io");
             let entries = match (suite.as_deref(), scenario.as_deref()) {
                 (Some("smoke"), None) => 10_000,
                 (Some("full"), None) => 100_000,
@@ -60,10 +75,27 @@ fn execute() -> Result<()> {
                     .map(|s| s.parse::<usize>())
                     .transpose()?
                     .unwrap_or(100_000),
+                _ if desktop => 1_000,
+                _ if workload != "navigation.large" => 64,
                 _ => return Err(USAGE.into()),
             };
+            let warmups = options
+                .remove("--warmups")
+                .map(|s| s.parse::<usize>())
+                .transpose()?
+                .unwrap_or(if desktop { 0 } else { 3 });
+            let repetitions = options
+                .remove("--repetitions")
+                .map(|s| s.parse::<usize>())
+                .transpose()?
+                .unwrap_or(if desktop { 1 } else { 31 });
+            if warmups > 100 || !(1..=1000).contains(&repetitions) {
+                return Err("Use 0–100 warmups and 1–1,000 repetitions".into());
+            }
             let output = options.remove("--output").map(PathBuf::from);
-            if !options.is_empty() || !(100..=1_000_000).contains(&entries) {
+            if !options.is_empty()
+                || (workload == "navigation.large" && !(100..=1_000_000).contains(&entries))
+            {
                 return Err(USAGE.into());
             }
             if cfg!(debug_assertions) {
@@ -80,7 +112,11 @@ fn execute() -> Result<()> {
                 )
                 .into());
             }
-            let run = measure::run(&root, entries)?;
+            let run = if workload == "navigation.large" {
+                measure::run(&root, entries, warmups, repetitions)?
+            } else {
+                workloads::run(&root, workload, entries, warmups, repetitions)?
+            };
             if let Some(parent) = output.parent() {
                 fs::create_dir_all(parent)?;
             }

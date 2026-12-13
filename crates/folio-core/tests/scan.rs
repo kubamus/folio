@@ -124,3 +124,22 @@ fn preserves_non_utf8_names_and_does_not_follow_links() {
     assert!((0..2).any(|id| directory.entry(id).name() == name));
     assert!((0..2).any(|id| directory.entry(id).kind() == EntryKind::Link));
 }
+
+#[test]
+fn recursive_scan_exposes_relative_names_without_matching_parent_names() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("needle")).unwrap();
+    fs::write(dir.path().join("needle/other.txt"), b"test").unwrap();
+    fs::write(dir.path().join("needle/needle.png"), b"test").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("needle/loop")).unwrap();
+    let mut scan = Scan::recursive(dir.path(), true).unwrap();
+    let directory = scan.advance(|| false).unwrap();
+    assert!(directory.is_complete());
+    let rows = directory.rows("needle", true, || false).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        Path::new(directory.entry(rows[1]).name()),
+        Path::new("needle/needle.png")
+    );
+}

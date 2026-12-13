@@ -119,10 +119,57 @@ pub(super) fn bind_keys(cx: &mut App) {
     ]);
 }
 
+pub(crate) fn set_menus(cx: &mut App) {
+    use super::view::{Back, Forward, HomeFolder, NewWindow, ParentFolder, Refresh};
+    use crate::workspace::{CloseTab, NewTab};
+    cx.set_menus([
+        Menu::new("Folio").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::action("Close Tab", CloseTab),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Tab", NewTab),
+            MenuItem::separator(),
+            MenuItem::action("New File…", CreateFile),
+            MenuItem::action("New Folder…", CreateFolder),
+            MenuItem::action("Rename…", Rename),
+            MenuItem::action("Duplicate", Duplicate),
+            MenuItem::action("Properties", ShowProperties),
+            MenuItem::separator(),
+            MenuItem::action("Move to Trash…", Recycle),
+            MenuItem::action("Delete Permanently…", DeleteForever),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", UndoOperation),
+            MenuItem::action("Redo", RedoOperation),
+            MenuItem::separator(),
+            MenuItem::action("Cut", CutItems),
+            MenuItem::action("Copy", CopyItems),
+            MenuItem::action("Paste", PasteItems),
+            MenuItem::action("Select All", SelectAllItems),
+        ]),
+        Menu::new("Go").items([
+            MenuItem::action("Back", Back),
+            MenuItem::action("Forward", Forward),
+            MenuItem::action("Parent Folder", ParentFolder),
+            MenuItem::action("Home", HomeFolder),
+            MenuItem::action("Refresh", Refresh),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("List", ListView),
+            MenuItem::action("Details", DetailsView),
+            MenuItem::action("Grid", GridView),
+            MenuItem::separator(),
+            MenuItem::action("Sidebar", ToggleSidebar),
+            MenuItem::action("Preview", TogglePreview),
+        ]),
+    ]);
+}
+
 impl Browser {
     fn layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.options.layout = layout;
-        self.media.reset();
+        self.media.reset(cx);
         self.update_preview(cx);
         self.scroll = UniformListScrollHandle::default();
         cx.notify();

@@ -31,6 +31,7 @@ impl Browser {
         let dirty = Arc::new(AtomicBool::new(false));
         let signal = dirty.clone();
         let executor = cx.background_executor().clone();
+        let watched = path.clone();
         let work = cx.background_spawn(async move {
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -44,26 +45,46 @@ impl Browser {
                         signal.store(true, Ordering::Relaxed);
                     }
                 })?;
-            watcher.watch(&path, RecursiveMode::NonRecursive)?;
+            watcher.watch(&watched, RecursiveMode::NonRecursive)?;
             notify::Result::Ok(Watch {
                 handle: Some(watcher),
                 executor,
             })
         });
         cx.spawn(async move |this, cx| {
-            let Ok(_watch) = work.await else {
-                let _ = this.update(cx, |this, cx| {
-                    this.notice =
-                        Some("Live updates unavailable. Refresh to check for changes.".into());
-                    cx.notify();
-                });
-                return;
-            };
+            let watch = work.await.ok();
+            let check_interval = if watch.is_some() { 75 } else { 10 };
+            let initial = path.clone();
+            let mut last_change = cx
+                .background_spawn(async move {
+                    std::fs::metadata(initial)
+                        .and_then(|info| info.modified())
+                        .ok()
+                })
+                .await;
+            let mut ticks = 0;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(400))
                     .await;
-                if !dirty.swap(false, Ordering::Relaxed) {
+                let mut changed = dirty.swap(false, Ordering::Relaxed);
+                ticks += 1;
+                // Reconcile missed events, including volumes without a native
+                // watcher. Stat the directory, never the entire tree, at idle.
+                if ticks >= check_interval || changed {
+                    ticks = 0;
+                    let location = path.clone();
+                    let current = cx
+                        .background_spawn(async move {
+                            std::fs::metadata(location)
+                                .and_then(|info| info.modified())
+                                .ok()
+                        })
+                        .await;
+                    changed |= last_change != current;
+                    last_change = current;
+                }
+                if !changed {
                     continue;
                 }
                 if this

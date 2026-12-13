@@ -46,11 +46,43 @@ pub(super) struct Preview {
 }
 
 impl Media {
-    pub(super) fn reset(&mut self) {
+    #[cfg(feature = "native-benchmark")]
+    pub(super) fn has_thumbnail(&self, id: usize) -> bool {
+        self.details
+            .get(&id)
+            .is_some_and(|detail| detail.thumbnail.is_some())
+    }
+
+    #[cfg(feature = "native-benchmark")]
+    pub(super) fn has_image_preview(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| preview.image.is_some())
+    }
+    pub(super) fn reset(&mut self, cx: &mut App) {
         self.loading = None;
         self.preview_task = None;
-        self.details.clear();
-        self.preview = None;
+        self.clear_details(cx);
+        if let Some(preview) = self.preview.take()
+            && let Some(image) = preview.image
+        {
+            cx.drop_image(image, None);
+        }
+    }
+
+    fn clear_details(&mut self, cx: &mut App) {
+        for (_, detail) in self.details.drain() {
+            if let Some(image) = detail.thumbnail {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    pub(super) fn release(&mut self, cx: &mut App) {
+        self.reset(cx);
+        for image in self.icons.drain().filter_map(|(_, image)| image) {
+            cx.drop_image(image, None);
+        }
     }
 
     pub(super) fn image(&self, id: usize, grid: bool) -> Option<Arc<RenderImage>> {
@@ -270,17 +302,13 @@ impl Browser {
             let _ = this.update(cx, |this, cx| {
                 let media = &mut this.media;
                 if media.details.len() + loaded.len() > CACHE_LIMIT {
-                    for detail in media.details.drain().map(|(_, detail)| detail) {
-                        if let Some(image) = detail.thumbnail {
-                            cx.drop_image(image, None);
-                        }
-                    }
+                    media.clear_details(cx);
                 }
                 if media.icons.len() >= CACHE_LIMIT {
                     for image in media.icons.drain().filter_map(|(_, image)| image) {
                         cx.drop_image(image, None);
                     }
-                    media.details.clear();
+                    media.clear_details(cx);
                 }
                 for (id, detail, icon) in loaded {
                     if let Some(icon) = icon {
@@ -360,5 +388,73 @@ impl Browser {
             });
         }
         panel.overflow_y_scrollbar()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TEXT, inspect};
+    use std::fs;
+
+    #[test]
+    fn text_and_image_previews_have_limits_and_report_decode_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let text = root.path().join("report.txt");
+        fs::write(&text, "x".repeat(MAX_TEXT + 100)).unwrap();
+        let preview = inspect(&text, false).unwrap();
+        assert!(preview.text.contains("limited"));
+        assert!(preview.text.len() < MAX_TEXT + 100);
+        let image = root.path().join("sample.png");
+        image::RgbaImage::new(700, 20).save(&image).unwrap();
+        assert!(inspect(&image, false).unwrap().image.is_some());
+        fs::write(&image, b"this is not a PNG").unwrap();
+        assert!(inspect(&image, false).is_err());
+        assert!(inspect(&image, true).unwrap().text.contains("Modified"));
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::inspect;
+    use std::{fmt::Write as _, fs};
+
+    fn document() -> String {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 160] /Resources << >> /Contents 4 0 R >>",
+            "<< /Length 21 >>\nstream\n10 10 100 100 re f\nendstream",
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut table = String::from("xref\n0 5\n0000000000 65535 f \n");
+        for (index, object) in objects.iter().enumerate() {
+            writeln!(table, "{:010} 00000 n ", pdf.len()).unwrap();
+            writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+        }
+        let offset = pdf.len();
+        write!(
+            pdf,
+            "{table}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+        )
+        .unwrap();
+        pdf
+    }
+
+    #[test]
+    #[ignore = "Requires the platform PDF renderer in a desktop session"]
+    fn native_pdf_preview_renders_pixels() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("diagram.pdf");
+        fs::write(&path, document()).unwrap();
+        let image = inspect(&path, false).unwrap().image.unwrap();
+        let pixels = image.as_bytes(0).unwrap();
+        assert!(pixels.len() > 1024);
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] < 50 && pixel[3] > 200)
+        );
     }
 }

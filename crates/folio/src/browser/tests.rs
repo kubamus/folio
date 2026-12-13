@@ -221,3 +221,266 @@ async fn hidden_toggle_updates_an_existing_snapshot(cx: &mut TestAppContext) {
         assert_eq!(window.find("show-hidden").checked(), Some(false));
     });
 }
+
+#[gpui_kit::test]
+async fn create_rename_undo_and_confirm_delete(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    let (window, _browser) = open(dir.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        w.click("new-file", cx);
+        w.input("notes.txt", cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(dir.path().join("notes.txt").is_file());
+        assert_eq!(w.find_by_label("notes.txt").selected(), Some(true));
+        w.press("f2", cx);
+        w.input("renamed.txt", cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(dir.path().join("renamed.txt").is_file());
+        assert!(!dir.path().join("notes.txt").exists());
+        w.click("undo", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(dir.path().join("notes.txt").is_file());
+        w.click("redo", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(dir.path().join("renamed.txt").is_file());
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-backspace"
+            } else {
+                "shift-delete"
+            },
+            cx,
+        );
+        assert!(w.find("confirm-delete").visible());
+        w.click("cancel-command", cx);
+        assert!(dir.path().join("renamed.txt").is_file());
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-backspace"
+            } else {
+                "shift-delete"
+            },
+            cx,
+        );
+    });
+    frame(cx, window, |w, cx| {
+        assert!(!w.find("confirm-delete").disabled().unwrap_or_default());
+        w.click("confirm-delete", cx);
+    });
+    frame(cx, window, |w, _| {
+        assert!(!dir.path().join("renamed.txt").exists());
+        assert_eq!(w.find("status").label(), Some("0 items"));
+    });
+}
+
+#[gpui_kit::test]
+async fn range_selection_and_views_use_model_rows(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    for index in 0..15 {
+        fs::write(dir.path().join(format!("photo-{index:02}.txt")), b"file").unwrap();
+    }
+    let (window, browser) = open(dir.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        w.press("home", cx);
+        w.press("shift-down", cx);
+        w.press("shift-down", cx);
+        assert_eq!(browser.read(cx).selection.count(), 3);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        assert_eq!(browser.read(cx).selection.count(), 15);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-3"
+            } else {
+                "ctrl-3"
+            },
+            cx,
+        );
+        assert!(browser.read(cx).columns > 1);
+        w.press("end", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert_eq!(w.find_by_label("photo-14.txt").selected(), Some(true));
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-2"
+            } else {
+                "ctrl-2"
+            },
+            cx,
+        );
+        assert_eq!(browser.read(cx).columns, 1);
+        w.press("home", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-d"
+            } else {
+                "ctrl-d"
+            },
+            cx,
+        );
+    });
+    frame(cx, window, |_, _| {
+        assert_eq!(
+            fs::read(dir.path().join("photo-00 (2).txt")).unwrap(),
+            b"file"
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn recursive_search_filters_and_cancels(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    let child = dir.path().join("child");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join("found.txt"), b"1234").unwrap();
+    fs::write(child.join("short.txt"), b"ab").unwrap();
+    fs::write(child.join("found.png"), b"1234").unwrap();
+    let (window, browser) = open(dir.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        w.click("recursive", cx);
+        w.input("ext:txt min:3 after:2000-01-01", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(w.find_by_label("found.txt").visible());
+        assert_eq!(browser.read(cx).rows.len(), 1);
+        w.click("recursive", cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert!(browser.read(cx).rows.is_empty());
+        assert!(!browser.read(cx).recursive);
+    });
+}
+
+#[gpui_kit::test]
+async fn tabs_retain_independent_navigation(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("nested")).unwrap();
+    let root = dir.path().to_owned();
+    let (handle, _workspace) = cx
+        .update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+            crate::workspace::bind_keys(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(960.), px(600.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |w, cx| {
+                cx.new(|cx| crate::workspace::Workspace::new(root.clone(), root, w, cx))
+            })
+        })
+        .await
+        .unwrap();
+    frame(cx, handle, |w, cx| w.click("new-tab", cx));
+    frame(cx, handle, |w, cx| {
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    frame(cx, handle, |w, cx| {
+        assert_eq!(w.find("status").label(), Some("0 items"));
+        w.press("ctrl-tab", cx);
+    });
+    frame(cx, handle, |w, cx| {
+        assert_eq!(w.find("status").label(), Some("1 item"));
+        w.click("close-tab", cx);
+    });
+    frame(cx, handle, |w, _| {
+        assert_eq!(w.find("status").label(), Some("0 items"))
+    });
+}
+
+#[gpui_kit::test]
+async fn drop_into_a_folder_and_resolve_a_conflict(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let target = root.path().join("Destination");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("record.txt"), b"existing").unwrap();
+    fs::write(root.path().join("record.txt"), b"new").unwrap();
+    let (window, _browser) = open(root.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        let file = w.find_by_label("record.txt");
+        let folder = w.find_by_label("Destination");
+        w.drag_to(
+            file.path().last().unwrap().clone(),
+            folder.path().last().unwrap().clone(),
+            cx,
+        );
+    });
+    frame(cx, window, |w, cx| {
+        assert!(w.find("both").visible());
+        w.click("both", cx);
+    });
+    frame(cx, window, |_, _| {
+        assert_eq!(fs::read(target.join("record.txt")).unwrap(), b"existing");
+        assert_eq!(fs::read(target.join("record (2).txt")).unwrap(), b"new");
+        assert_eq!(fs::read(root.path().join("record.txt")).unwrap(), b"new");
+    });
+}
+
+#[gpui_kit::test]
+async fn replaced_file_is_protected_during_delete_confirmation(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let item = root.path().join("changes.txt");
+    fs::write(&item, b"original").unwrap();
+    let (window, browser) = open(root.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        w.press("down", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-backspace"
+            } else {
+                "shift-delete"
+            },
+            cx,
+        );
+    });
+    frame(cx, window, |w, cx| {
+        assert!(!w.find("confirm-delete").disabled().unwrap_or_default());
+        fs::write(&item, b"replacement after confirmation opened").unwrap();
+        w.click("confirm-delete", cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert!(browser.read(cx).notice.as_ref().unwrap().contains("failed"));
+        assert_eq!(
+            fs::read(&item).unwrap(),
+            b"replacement after confirmation opened"
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn type_to_select_and_keep_selected_items_after_sort(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    for file in ["alpha.csv", "beta.png", "zulu.md"] {
+        fs::write(root.path().join(file), file).unwrap();
+    }
+    let (window, browser) = open(root.path(), cx).await;
+    frame(cx, window, |w, cx| w.press("b", cx));
+    frame(cx, window, |w, cx| {
+        assert_eq!(w.find_by_label("beta.png").selected(), Some(true));
+        w.press("shift-down", cx);
+        w.dispatch_action(Box::new(super::controls::SortType), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert_eq!(browser.read(cx).selection.count(), 2);
+        assert_eq!(w.find_by_label("beta.png").selected(), Some(true));
+        assert_eq!(w.find_by_label("zulu.md").selected(), Some(true));
+        assert_eq!(w.find_by_label("alpha.csv").selected(), Some(false));
+    });
+}

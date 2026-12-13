@@ -4,12 +4,10 @@ use folio_core::{EntryKind, Scan};
 
 use crate::{Result, report::Run};
 
-const WARMUPS: usize = 3;
-const SAMPLES: usize = 31;
 const QUERY: &str = "REPORT-";
 
-pub(super) fn run(root: &Path, entries: usize) -> Result<Run> {
-    let mut run = Run::new(root, entries, WARMUPS)?;
+pub(super) fn run(root: &Path, entries: usize, warmups: usize, samples: usize) -> Result<Run> {
+    let mut run = Run::new(root, entries, warmups)?;
     let fixture = tempfile::Builder::new()
         .prefix("navigation-")
         .tempdir_in(root)?;
@@ -42,7 +40,7 @@ pub(super) fn run(root: &Path, entries: usize) -> Result<Run> {
     expected.sort_unstable();
     expected_matches.sort_unstable();
 
-    for iteration in 0..WARMUPS + SAMPLES {
+    for iteration in 0..warmups + samples {
         let start = Instant::now();
         let mut scan = Scan::open(path)?;
         let mut directory = scan.advance(|| false)?;
@@ -75,7 +73,7 @@ pub(super) fn run(root: &Path, entries: usize) -> Result<Run> {
         {
             return Err("Listing or filter validation failed".into());
         }
-        if iteration >= WARMUPS {
+        if iteration >= warmups {
             run.record(first, complete, filter);
         }
     }

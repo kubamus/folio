@@ -37,6 +37,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub fn reveal(&self, name: std::ffi::OsString, cx: &mut App) {
+        self.tabs[self.active]
+            .view
+            .update(cx, |view, _| view.reveal(name));
+    }
     pub fn new(home: PathBuf, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut workspace = Self {
             home,
@@ -75,6 +80,11 @@ impl Workspace {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index != self.active
+            && let Some(previous) = self.tabs.get(self.active)
+        {
+            previous.view.update(cx, |view, _| view.deactivate());
+        }
         self.active = index;
         self.tabs[index]
             .view

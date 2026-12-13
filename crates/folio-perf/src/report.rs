@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env,
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
@@ -32,6 +33,10 @@ pub(super) struct Run {
     first_batch_ns: Vec<u64>,
     complete_ns: Vec<u64>,
     filter_ns: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) samples: BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
+    host: BTreeMap<String, String>,
 }
 
 fn command(program: &str, args: &[&str]) -> Option<String> {
@@ -64,8 +69,28 @@ impl Run {
             arch: env::consts::ARCH.into(),
             machine: machine.finish(),
         };
+        let mut host = BTreeMap::new();
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        system.refresh_cpu_list(sysinfo::CpuRefreshKind::new());
+        host.insert(
+            "cpu".into(),
+            system
+                .cpus()
+                .first()
+                .map(|cpu| cpu.brand().to_owned())
+                .unwrap_or_default(),
+        );
+        host.insert("logical_processors".into(), system.cpus().len().to_string());
+        host.insert("ram_bytes".into(), system.total_memory().to_string());
+        host.insert(
+            "os_version".into(),
+            sysinfo::System::long_os_version().unwrap_or_default(),
+        );
         Ok(Self {
             workload,
+            samples: BTreeMap::new(),
+            host,
             commit: command("git", &["rev-parse", "HEAD"]),
             dirty: command("git", &["status", "--porcelain"]).map(|output| !output.is_empty()),
             first_batch_ns: Vec::new(),
@@ -74,14 +99,26 @@ impl Run {
         })
     }
 
+    pub(super) fn set_scenario(&mut self, scenario: &str) {
+        self.workload.scenario = scenario.into();
+        self.workload.cache = "Fixture just created. OS cache state unknown".into();
+    }
+
     pub(super) fn record(&mut self, first: Duration, complete: Duration, filter: Duration) {
         self.first_batch_ns.push(first.as_nanos() as u64);
         self.complete_ns.push(complete.as_nanos() as u64);
         self.filter_ns.push(filter.as_nanos() as u64);
     }
 
-    fn metrics(&self) -> [(&'static str, &[u64]); 3] {
-        [
+    fn metrics(&self) -> Vec<(&str, &[u64])> {
+        if self.workload.scenario != "navigation.large" {
+            return self
+                .samples
+                .iter()
+                .map(|(key, samples)| (key.as_str(), samples.as_slice()))
+                .collect();
+        }
+        vec![
             ("First batch", &self.first_batch_ns),
             ("Full listing", &self.complete_ns),
             ("Filter", &self.filter_ns),
@@ -90,39 +127,61 @@ impl Run {
 
     pub(super) fn print(&self) {
         println!(
-            "Core · {} entries · {} warm samples",
-            self.workload.entries,
-            self.complete_ns.len()
+            "{} · {} entries · {} warmups",
+            self.workload.scenario, self.workload.entries, self.workload.warmups
         );
         for (name, samples) in self.metrics() {
             let mut ordered = samples.to_vec();
             ordered.sort_unstable();
             let p95 = (ordered.len() * 95).div_ceil(100) - 1;
-            println!(
-                "{name:14} median {:.3} ms   p95 {:.3} ms",
-                ordered[ordered.len() / 2] as f64 / 1e6,
-                ordered[p95] as f64 / 1e6
-            );
+            let (scale, unit) = display_unit(name);
+            let median = ordered[ordered.len() / 2] as f64 / scale;
+            if ordered.len() < 20 {
+                println!(
+                    "{name:30} {median:.3} {unit} (n={}, small sample)",
+                    ordered.len()
+                );
+            } else {
+                println!(
+                    "{name:30} median {median:.3} {unit}   p95 {:.3} {unit} (n={})",
+                    ordered[p95] as f64 / scale,
+                    ordered.len()
+                );
+            }
         }
     }
 
     pub(super) fn compare(&self, candidate: &Self) -> Result<()> {
-        if self.workload != candidate.workload || self.workload.schema != 1 {
+        if self.workload != candidate.workload
+            || self.workload.schema != 1
+            || !self.samples.keys().eq(candidate.samples.keys())
+            || self.metrics().is_empty()
+            || (!self.host.is_empty() && !candidate.host.is_empty() && self.host != candidate.host)
+        {
             return Err("Incompatible machines, fixture locations or workloads".into());
         }
         let mut regression = false;
         for ((name, before), (_, after)) in self.metrics().into_iter().zip(candidate.metrics()) {
-            if before.len() < 20
-                || before.len() != self.complete_ns.len()
+            if before.is_empty()
+                || (self.workload.scenario == "navigation.large"
+                    && before.len() != self.complete_ns.len())
                 || before.len() != after.len()
-                || before.contains(&0)
-                || after.contains(&0)
+                || (!name.ends_with("_ppm") && (before.contains(&0) || after.contains(&0)))
             {
                 return Err("Incompatible or insufficient samples".into());
             }
             let (baseline, baseline_noise) = median_and_deviation(before);
             let (current, current_noise) = median_and_deviation(after);
             let delta = current - baseline;
+            let (scale, unit) = display_unit(name);
+            if before.len() < 20 || baseline == 0.0 {
+                println!(
+                    "{name:25} {:.3} → {:.3} {unit} (insufficient evidence for a gate)",
+                    baseline / scale,
+                    current / scale
+                );
+                continue;
+            }
             let threshold = (0.05 * baseline)
                 .max(3.0 * baseline_noise.max(current_noise))
                 .max(1_000.0);
@@ -135,9 +194,9 @@ impl Run {
                 "within tolerance"
             };
             println!(
-                "{name:14} {:.3} → {:.3} ms ({:+.1}%) {status}",
-                baseline / 1e6,
-                current / 1e6,
+                "{name:14} {:.3} → {:.3} {unit} ({:+.1}%) {status}",
+                baseline / scale,
+                current / scale,
                 100.0 * delta / baseline
             );
         }
@@ -145,6 +204,16 @@ impl Run {
             return Err("Regression detected. Repeat the run under the same conditions.".into());
         }
         Ok(())
+    }
+}
+
+fn display_unit(name: &str) -> (f64, &'static str) {
+    if name.ends_with("_bytes") {
+        (1e6, "MB")
+    } else if name.ends_with("_ppm") {
+        (10_000.0, "%")
+    } else {
+        (1e6, "ms")
     }
 }
 

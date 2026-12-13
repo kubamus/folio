@@ -2,6 +2,8 @@ mod commands;
 mod controls;
 mod locations;
 mod media;
+#[cfg(feature = "native-benchmark")]
+pub(crate) mod probe;
 mod projection;
 mod selection;
 #[cfg(test)]
@@ -27,6 +29,7 @@ use gpui_kit::{
     *,
 };
 
+pub(crate) use controls::set_menus;
 pub(crate) use view::bind_keys;
 pub(crate) struct TabChanged;
 impl EventEmitter<TabChanged> for Browser {}
@@ -45,6 +48,8 @@ impl Drop for Job {
 }
 
 pub(crate) struct Browser {
+    #[cfg(feature = "native-benchmark")]
+    probe: Option<probe::Probe>,
     home: PathBuf,
     history: History,
     address: Entity<InputState>,
@@ -78,6 +83,9 @@ pub(crate) struct Browser {
 }
 
 impl Browser {
+    pub(crate) fn reveal(&mut self, name: std::ffi::OsString) {
+        self.reselect = Some(name);
+    }
     pub(crate) fn path(&self) -> &Path {
         self.history.path()
     }
@@ -85,9 +93,25 @@ impl Browser {
         self.commands.busy()
     }
     pub(crate) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watch.is_none() {
+            self.watch = Some(self.watch_folder(self.path().to_owned(), cx));
+            self.load_places(cx);
+            if !self.is_busy() && self.commands.editing.is_none() && !self.commands.is_confirming()
+            {
+                self.refresh(cx);
+            }
+        }
         self.focus.focus(window, cx);
         window.set_window_title(&format!("{} — Folio", self.history.path().display()));
         cx.notify();
+    }
+
+    pub(crate) fn deactivate(&mut self) {
+        self.watch = None;
+        if !self.is_busy() {
+            self.scan = None;
+            self.filtering = None;
+        }
     }
 
     pub(crate) fn new(
@@ -99,8 +123,16 @@ impl Browser {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this folder"));
         let subscriptions = vec![
+            cx.on_release(|this, cx| {
+                this.media.release(cx);
+                let directory = std::mem::take(&mut this.directory);
+                let rows = std::mem::take(&mut this.rows);
+                cx.background_spawn(async move { drop((directory, rows)) })
+                    .detach();
+            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
+                crate::sync_accent(cx);
             }),
             cx.subscribe_in(
                 &address,
@@ -137,6 +169,8 @@ impl Browser {
             ),
         ];
         let mut browser = Self {
+            #[cfg(feature = "native-benchmark")]
+            probe: probe::Probe::from_environment(),
             home,
             history: History::new(path),
             address,
@@ -179,13 +213,13 @@ impl Browser {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commands.dismiss_editor();
         self.notice = None;
         self.address_open = false;
         self.recursive = false;
         self.completion = None;
         self.suggestion = None;
         self.reselect = None;
-        self.media.preview = None;
         self.filter
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.reload(cx);
@@ -212,7 +246,7 @@ impl Browser {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
-        self.media.reset();
+        self.media.reset(cx);
         self.selection = Default::default();
         self.filter_error = None;
         self.scan = None;
@@ -300,6 +334,7 @@ impl Browser {
         let query = self.filter.read(cx).value();
         let show_hidden = self.show_hidden;
         let selected = self.selected_id();
+        let multi = (self.selection.count() > 1).then(|| self.selected_files());
         let restore = self.reselect.clone();
         let root = self.history.path().to_owned();
         let options = self.options;
@@ -316,10 +351,11 @@ impl Browser {
             } else {
                 selected.and_then(|id| rows.iter().position(|&entry| entry == id))
             };
-            io::Result::Ok((rows, cursor))
+            let positions = multi.map(|selection| selection.positions_in(&rows));
+            io::Result::Ok((rows, cursor, positions))
         });
         let task = cx.spawn(async move |this, cx| {
-            let (rows, cursor) = match work.await {
+            let (rows, cursor, positions) = match work.await {
                 Ok(result) => result,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
@@ -349,7 +385,11 @@ impl Browser {
                     this.scroll
                         .scroll_to_item(position / this.columns, ScrollStrategy::Nearest);
                 }
-                this.selection.reconcile(cursor, &this.rows);
+                if let Some(positions) = positions {
+                    this.selection.restore(positions, cursor);
+                } else {
+                    this.selection.reconcile(cursor);
+                }
                 this.update_preview(cx);
                 cx.notify();
             });

@@ -55,6 +55,28 @@ pub enum Operation {
     Recycle(PathBuf),
     DeletePermanently(PathBuf),
     Restore(Recycled),
+    RemoveConfirmed(Removal),
+}
+
+/// Capture the item before presenting a deletion prompt. Refuse to act on a
+/// replacement that appeared at the same path while the prompt was open.
+#[derive(Debug, Clone)]
+pub struct Removal {
+    path: PathBuf,
+    stamp: Stamp,
+    permanent: bool,
+}
+
+impl Removal {
+    pub fn prepare(path: PathBuf, permanent: bool) -> io::Result<Self> {
+        check_path(&path)?;
+        let stamp = Stamp::read(&path)?;
+        Ok(Self {
+            path,
+            stamp,
+            permanent,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -257,6 +279,7 @@ impl Operation {
             | Self::DeletePermanently(path) => path.clone(),
             Self::Copy { from, .. } | Self::Move { from, .. } => from.clone(),
             Self::Restore(item) => item.original_path(),
+            Self::RemoveConfirmed(removal) => removal.path.clone(),
         }
     }
 
@@ -274,6 +297,15 @@ impl Operation {
         let mut destination = self.destination();
         check_path(&destination)?;
         let folder = match self {
+            Self::RemoveConfirmed(removal) => {
+                removal.stamp.verify(&source)?;
+                let action = if removal.permanent {
+                    Self::DeletePermanently(source)
+                } else {
+                    Self::Recycle(source)
+                };
+                return action.run(policy, progress);
+            }
             Self::Recycle(_) => {
                 let ticket = folio_platform::recycle(&source)?;
                 let undo = ticket.map(|item| Undo {

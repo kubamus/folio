@@ -298,3 +298,12 @@ pub fn icon(path: &Path, folder: bool) -> io::Result<(u32, u32, Vec<u8>)> {
     }
     Ok((EDGE as u32, EDGE as u32, bytes))
 }
+
+pub fn accent_rgb() -> Option<u32> {
+    let (mut color, mut opaque) = (0, 0);
+    // DWM writes the ARGB value and the opacity flag to these two outputs.
+    let result = unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut color, &mut opaque)
+    };
+    (result >= 0).then_some(color & 0x00ff_ffff)
+}

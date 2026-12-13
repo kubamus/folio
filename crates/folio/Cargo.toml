@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+native-benchmark = []
+
 [dependencies]
 folio-core.workspace = true
 folio-platform.workspace = true

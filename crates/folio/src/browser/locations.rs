@@ -152,8 +152,13 @@ impl Browser {
             .small()
             .w_full()
             .justify_start()
-            .icon(Icon::new(icon))
-            .label(label)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(Icon::new(icon).small())
+                    .child(div().flex_1().min_w_0().truncate().child(label)),
+            )
             .accessibility_label(format!("Open {}", path.display()))
             .tooltip(name)
             .selected(self.path() == path)
@@ -213,28 +218,53 @@ impl Browser {
         );
         for disk in &self.places.volumes {
             let mount = disk.root.clone();
-            let display = mount.display().to_string();
-            sidebar=sidebar.child(v_flex().gap_1().child(h_flex()
-                .child(div().min_w_0().flex_1().child(self.location(display.clone(),&mount,IconName::HardDrive,cx)))
-                .when(disk.removable,|row|row.child(Button::new(SharedString::from(format!("eject-{display}")))
-                    .ghost().small().accessibility_label(format!("Eject {display}")).tooltip("Eject")
-                    .icon(Icon::new(IconName::Eject))
-                    .on_click(cx.listener(move|this,_,_,cx|{
-                        let target=mount.clone();
-                        let work=cx.background_spawn(async move{folio_platform::eject(&target)});
-                        cx.spawn(async move|this,cx|{
-                            let result=work.await;
-                            let _=this.update(cx,|this,cx|{
-                                this.notice=Some(match result {Ok(())=>"Eject requested. Wait for the system to confirm.".into(),Err(e)=>e.to_string()});
-                                this.load_places(cx);cx.notify();
-                            });
-                        }).detach();
-                        this.notice=Some("Requesting safe ejection…".into());cx.notify();
-                    })))))
-                .child(div().px_2().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(format!("{} free of {}",bytes(disk.free),bytes(disk.total)))));
+            let label = mount.display().to_string();
+            let place = self.location(label.clone(), &mount, IconName::HardDrive, cx);
+            let line =
+                h_flex()
+                    .child(div().min_w_0().flex_1().child(place))
+                    .when(disk.removable, |row| {
+                        let eject = Button::new(SharedString::from(format!("eject-{label}")))
+                            .ghost()
+                            .small()
+                            .accessibility_label(format!("Eject {label}"))
+                            .tooltip("Eject")
+                            .icon(Icon::new(IconName::Eject))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.eject(mount.clone(), cx)),
+                            );
+                        row.child(eject)
+                    });
+            let capacity = format!("{} free of {}", bytes(disk.free), bytes(disk.total));
+            sidebar = sidebar.child(
+                v_flex().gap_1().child(line).child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(capacity),
+                ),
+            );
         }
         sidebar.overflow_y_scrollbar()
+    }
+
+    fn eject(&mut self, mount: PathBuf, cx: &mut Context<Self>) {
+        let work = cx.background_spawn(async move { folio_platform::eject(&mount) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(match result {
+                    Ok(()) => "Eject requested. Wait for the system to confirm.".into(),
+                    Err(error) => error.to_string(),
+                });
+                this.load_places(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.notice = Some("Requesting safe ejection…".into());
+        cx.notify();
     }
 
     pub(super) fn autocomplete(&mut self, cx: &mut Context<Self>) {

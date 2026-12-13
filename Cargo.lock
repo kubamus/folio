@@ -1916,8 +1916,10 @@ name = "folio-perf"
 version = "0.1.0"
 dependencies = [
  "folio-core",
+ "image",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
 ]
 

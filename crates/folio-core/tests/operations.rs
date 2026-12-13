@@ -171,3 +171,101 @@ fn recycle_and_restore_only_the_exact_item() {
     undo.apply(&progress).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"recover me");
 }
+
+#[test]
+fn collision_cannot_damage_destination_or_replace_the_source() {
+    let dir = tempdir().unwrap();
+    let from = dir.path().join("from.txt");
+    let to = dir.path().join("to.txt");
+    fs::write(&from, b"new contents").unwrap();
+    fs::write(&to, b"old contents").unwrap();
+    let progress = Progress::default();
+    let op = Operation::Copy {
+        from: from.clone(),
+        to: to.clone(),
+    };
+    assert_eq!(
+        op.run(Conflict::Ask, &progress).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&to).unwrap(), b"old contents");
+    let copy = op.run(Conflict::KeepBoth, &progress).unwrap().unwrap();
+    assert_eq!(copy.path(), dir.path().join("to (2).txt"));
+    assert_eq!(fs::read(copy.path()).unwrap(), b"new contents");
+    let same = Operation::Copy {
+        from: from.clone(),
+        to: from.clone(),
+    };
+    assert!(same.run(Conflict::Replace, &progress).is_err());
+    assert_eq!(fs::read(&from).unwrap(), b"new contents");
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_file_failure_preserves_both_files_and_cleans_staging() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("locked.txt");
+    let destination = dir.path().join("existing.txt");
+    fs::write(&source, b"new").unwrap();
+    fs::write(&destination, b"old").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&source)
+        .unwrap();
+    let result = Operation::Copy {
+        from: source.clone(),
+        to: destination.clone(),
+    }
+    .run(Conflict::Replace, &Progress::default());
+    assert!(result.is_err());
+    drop(lock);
+    assert_eq!(fs::read(&source).unwrap(), b"new");
+    assert_eq!(fs::read(&destination).unwrap(), b"old");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn copy_preserves_alternate_streams_and_modified_time() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("report.txt");
+    fs::write(&path, b"report").unwrap();
+    let stream = root.path().join("report.txt:extra");
+    fs::write(stream, b"extra").unwrap();
+    let target = root.path().join("duplicate.txt");
+    Operation::Copy {
+        from: path.clone(),
+        to: target.clone(),
+    }
+    .run(Conflict::Ask, &Progress::default())
+    .unwrap();
+    assert_eq!(
+        fs::read(root.path().join("duplicate.txt:extra")).unwrap(),
+        b"extra"
+    );
+    assert_eq!(
+        fs::metadata(target).unwrap().modified().unwrap(),
+        fs::metadata(path).unwrap().modified().unwrap()
+    );
+}
+
+#[test]
+fn guarded_removal_rejects_replaced_items() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("draft");
+    fs::write(&path, b"first").unwrap();
+    let removal = folio_core::operations::Removal::prepare(path.clone(), true).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"changed after confirmation opened").unwrap();
+    assert!(
+        Operation::RemoveConfirmed(removal)
+            .run(Conflict::Ask, &Progress::default())
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"changed after confirmation opened"
+    );
+}

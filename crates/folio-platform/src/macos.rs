@@ -168,6 +168,12 @@ pub fn pdf_page(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub fn icon(path: &Path, _folder: bool) -> io::Result<(u32, u32, Vec<u8>)> {
+    let metadata = fs::symlink_metadata(path)?;
+    if super::is_placeholder(path, &metadata) || super::is_redirect(&metadata) {
+        return Err(io::Error::other(
+            "Use a generic icon for links and online-only items",
+        ));
+    }
     let icon =
         NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(super::checked_text(path)?));
     let data = icon
@@ -178,4 +184,16 @@ pub fn icon(path: &Path, _folder: bool) -> io::Result<(u32, u32, Vec<u8>)> {
         .thumbnail(64, 64)
         .to_rgba8();
     Ok((image.width(), image.height(), image.into_raw()))
+}
+
+pub fn accent_rgb() -> Option<u32> {
+    use objc2_app_kit::{NSColor, NSColorSpace};
+    let color =
+        NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let component = |value: f64| (value.clamp(0., 1.) * 255.).round() as u32;
+    Some(
+        component(color.redComponent()) << 16
+            | component(color.greenComponent()) << 8
+            | component(color.blueComponent()),
+    )
 }
