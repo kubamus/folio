@@ -1,0 +1,437 @@
+# Folio Roadmap
+
+Folio is a fast, reliable, native-feeling file manager for Windows and macOS. Its goal is to replace File Explorer and Finder for everyday file management while offering better performance, navigation, and power-user tools.
+
+## Principles
+
+- **Performance first:** Keep the UI responsive, including during slow I/O, large directory scans, search, and transfers.
+- **Data safety:** Never trade file integrity, metadata preservation, or recoverability for speed.
+- **Native experience:** Follow platform conventions, integrate with public OS APIs, and support accessibility from the start.
+- **Shared core, native integration:** Share file-management logic where practical while respecting platform-specific behavior.
+- **Progressive complexity:** Keep common actions simple and advanced features discoverable but optional.
+- **Measured releases:** Benchmark and test every phase on both Windows and macOS. Give agents a repeatable, automated way to measure performance and detect regressions.
+
+All items below are planned; unchecked items do not imply that existing code has been inspected. The phases define delivery order, not dates. Platform-dependent features use supported OS APIs where available, with explicit limitations or native delegation where necessary.
+
+## Phase 1 — Core file manager (MVP)
+
+**Goal:** Browse local files and perform common file operations safely, with a fast and usable interface on both platforms.
+
+### Navigation
+
+- [ ] Back, forward, up, and home navigation.
+- [ ] Editable breadcrumb address bar with direct path entry and path autocomplete.
+- [ ] Sidebar with home, standard user folders, pinned folders, drives, and mounted volumes.
+- [ ] Navigation history.
+- [ ] Tabs and multiple windows.
+- [ ] Open files and folders using system file associations.
+- [ ] Open paths passed through the command line or OS launch events.
+
+### File views and selection
+
+- [ ] List, details, and grid/icon views.
+- [ ] Sort by name, type, size, and date.
+- [ ] Group files by supported properties.
+- [ ] Customizable details columns and adjustable icon sizes.
+- [ ] Toggle hidden files and file extensions.
+- [ ] Native file and folder icons.
+- [ ] Single, multiple, range, and select-all selection.
+- [ ] Keyboard navigation, type-to-select, and inline rename.
+- [ ] Loading, empty, inaccessible, and error states.
+
+### File operations
+
+- [ ] Create files and folders.
+- [ ] Copy, cut, paste, move, rename, and duplicate files and folders.
+- [ ] Move items to the system Trash or Recycle Bin and permanently delete with appropriate safeguards.
+- [ ] Restore supported items from Trash or Recycle Bin.
+- [ ] Undo and redo reversible file operations; identify irreversible operations explicitly.
+- [ ] Clipboard interoperability with Finder, Explorer, and other apps.
+- [ ] Internal and cross-application drag and drop.
+- [ ] File conflict handling: replace, skip, keep both, and apply to remaining conflicts.
+- [ ] Transfer progress, cancellation, and clear partial-failure reporting.
+- [ ] Basic file and folder properties: type, size, location, dates, and attributes.
+
+### Basic search and previews
+
+- [ ] Search and filter the current directory.
+- [ ] Recursive filename and extension search with incremental results and cancellation.
+- [ ] Filter by size, file type, and date.
+- [ ] Image and text previews.
+- [ ] PDF previews using a suitable renderer or supported OS integration.
+- [ ] File thumbnails with generic icon fallback.
+
+### Local storage and interface
+
+- [ ] Internal and external drives, USB drives, and SD cards.
+- [ ] Display drive capacity and free space.
+- [ ] Safely eject supported removable volumes.
+- [ ] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
+- [ ] Light and dark themes, system theme following, and system accent colors where appropriate.
+- [ ] Platform-standard shortcuts and full keyboard access to core workflows.
+- [ ] Accessibility foundation: semantic controls, focus management, screen-reader labels, and selection state.
+- [ ] High-DPI rendering, scaling, and multi-monitor support.
+
+### Safety and performance foundation
+
+- [ ] Keep blocking filesystem I/O off the UI thread; bound concurrency and cancel obsolete work.
+- [ ] Virtualize large file views and load directory entries incrementally.
+- [ ] Load expensive metadata and thumbnails on demand with bounded caches.
+- [ ] Watch visible directories for external file changes; reconcile missed events.
+- [ ] Handle long paths, Unicode, case sensitivity, reserved names, and platform-specific path rules.
+- [ ] Handle permission errors, locked files, missing files, and disconnected drives.
+- [ ] Detect symbolic link loops and avoid unintended traversal or deletion through links.
+- [ ] Preserve relevant timestamps, permissions, extended attributes, ACLs, alternate data streams, and other metadata where supported; report limitations.
+- [ ] Make cross-volume moves safe: copy successfully before removing the source.
+- [ ] Handle interrupted transfers without silently losing source data or overwriting valid destinations.
+- [ ] Recognize cloud placeholders and avoid unintended downloads during listing or metadata collection.
+- [ ] Establish automated tests and cross-platform CI.
+- [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
+- [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
+- [ ] Add a fast benchmark suite for local optimization loops and a broader suite for release validation.
+
+**Exit criteria:** Users can browse local storage and complete routine file operations on both platforms without UI freezes or silent data loss. Core keyboard workflows and basic accessibility pass tests. The benchmark runner works on both platforms, produces machine-readable results, and supports repeatable baseline comparisons.
+
+## Phase 2 — Daily driver
+
+**Goal:** Make Folio suitable for routine use without falling back to Finder or Explorer for common workflows.
+
+### Navigation and workspace
+
+- [ ] Restore tabs, windows, paths, and navigation state between sessions.
+- [ ] Expandable folder tree.
+- [ ] Recent files and folders with clear-history controls.
+- [ ] Split-pane navigation with independent paths and selections.
+- [ ] Finder-style column view.
+- [ ] Gallery view.
+- [ ] Remember per-folder view, sort, grouping, and column preferences.
+- [ ] Calculate folder sizes on demand with progress and cancellation.
+
+### File operations and metadata
+
+- [ ] Transfer queue with concurrent-operation limits, pause, and resume where supported.
+- [ ] Bulk rename with live preview, conflict detection, and undo for supported changes.
+- [ ] Create and manage symbolic links, Windows shortcuts, and macOS aliases.
+- [ ] Display link targets and distinguish links from regular files and directories.
+- [ ] Inspect and edit supported file permissions and attributes.
+- [ ] Detailed file properties and metadata inspection.
+- [ ] Open with, default application actions, and reveal file location.
+- [ ] Durable operation journal for recovery of interrupted or partially completed operations.
+- [ ] Crash recovery for workspace state and recoverable file operations.
+
+### Previews
+
+- [ ] Spacebar Quick Look with platform-appropriate shortcut behavior.
+- [ ] Toggleable preview sidebar.
+- [ ] Audio and video playback previews.
+- [ ] Office document previews where supported.
+- [ ] Source code previews with syntax highlighting.
+- [ ] Markdown rendering and font previews.
+- [ ] Preview error handling, cancellation, and resource limits for large or malformed files.
+
+### Archives
+
+- [ ] Create and extract ZIP archives.
+- [ ] Read and extract 7z, RAR, TAR, and GZIP; create formats where supported.
+- [ ] Browse supported archives as virtual folders.
+- [ ] Preview archive contents and extract individual entries.
+- [ ] Open and create supported password-protected archives.
+- [ ] Prevent archive path traversal, unsafe link extraction, and excessive resource use.
+
+### UI customization
+
+- [ ] Customizable toolbar.
+- [ ] Customizable keyboard shortcuts with conflict detection.
+- [ ] Compact display mode.
+- [ ] Command palette for navigation and common actions.
+- [ ] Settings for default views, sorting, confirmation prompts, and startup behavior.
+
+**Exit criteria:** Common file management, preview, archive, and multi-folder workflows are usable on both platforms. Interrupted operations and crashes recover safely. Existing Phase 1 performance and accessibility requirements continue to pass.
+
+## Phase 3 — Search, indexing, and connected storage
+
+**Goal:** Provide fast file discovery and reliable access to local, network, and cloud-backed files.
+
+### Search and indexing
+
+- [ ] System-wide indexed filename search across configured accessible locations.
+- [ ] Integrate with Windows Search and macOS Spotlight where supported.
+- [ ] Provide an indexing strategy for locations not covered by native search, without unnecessary duplicate indexing.
+- [ ] Incremental index updates, background scans, and reconciliation after missed filesystem events.
+- [ ] Full-text content search for supported file formats.
+- [ ] Fuzzy matching and regular expression search.
+- [ ] Search by size, date, file type, metadata, and supported tags.
+- [ ] Saved searches and Smart Folder equivalents.
+- [ ] Instant, progressively rendered results with cancellation and useful ranking.
+- [ ] Configurable indexed locations, exclusions, and index maintenance controls.
+- [ ] Respect file permissions and avoid leaking inaccessible filenames or indexed content.
+
+### Network and remote storage
+
+- [ ] Browse mounted SMB network shares and Windows UNC paths.
+- [ ] Network device and share discovery where supported.
+- [ ] Connect to remote servers and manage supported network connections.
+- [ ] Handle slow, disconnected, and reconnecting network locations without blocking the UI.
+- [ ] Support external changes, permissions, and transfer failures on network filesystems.
+- [ ] Store connection credentials using the system credential store where required.
+
+### Cloud storage
+
+- [ ] Integrate with filesystem-backed OneDrive and iCloud Drive locations.
+- [ ] Recognize other filesystem-backed cloud providers where supported.
+- [ ] Show online-only, locally available, pinned, syncing, and error states where exposed by the provider.
+- [ ] Open or hydrate online-only files on explicit user action.
+- [ ] Support download, keep-offline, and free-local-space actions where public provider APIs permit.
+- [ ] Handle offline access, sync conflicts, placeholders, and provider-specific errors.
+- [ ] Avoid accidental hydration during thumbnail generation, folder scans, or indexing.
+
+**Exit criteria:** Users can quickly find accessible files, work with network shares and cloud-backed folders, and distinguish local from remote content without freezes or accidental bulk downloads.
+
+## Phase 4 — Native platform parity (1.0)
+
+**Goal:** Become a dependable everyday replacement for Explorer and Finder, within supported OS integration limits.
+
+### Shared system integration
+
+- [ ] Optional default folder-handler registration with a reversible setup flow.
+- [ ] Support external open-folder and reveal-file requests where the OS or calling app allows.
+- [ ] Native context actions for supported file types and locations.
+- [ ] Open with and file association integration.
+- [ ] Native file sharing and terminal launch actions.
+- [ ] Native preview and thumbnail provider integration where available.
+- [ ] Full accessibility validation, including screen readers, keyboard-only workflows, focus order, and high-contrast settings.
+- [ ] Respect reduced-motion and other applicable system accessibility preferences.
+
+### Windows
+
+- [ ] Support native Windows Shell context menu commands and compatible third-party shell extensions.
+- [ ] Integrate modern context menu commands where supported by public APIs; retain a compatible fallback.
+- [ ] Expose This PC, Home, Network, Recycle Bin, and other useful supported shell locations.
+- [ ] Integrate Windows file properties, preview handlers, and shell thumbnails.
+- [ ] Support native Recycle Bin operations and restoration.
+- [ ] Support `.lnk` files, Windows permissions, and relevant filesystem attributes.
+- [ ] Integrate Windows Share and Windows Terminal or the configured terminal.
+- [ ] Support Windows Portable Devices / MTP browsing where practical.
+- [ ] Expose supported system folder-open and reveal workflows; document shortcuts and apps that still launch Explorer.
+- [ ] Implement and validate UI Automation accessibility.
+
+### macOS
+
+- [ ] Integrate supported folder-open and reveal workflows; document Finder-only system behavior.
+- [ ] Provide platform-standard context actions using supported macOS APIs; delegate unsupported Finder extensions when practical.
+- [ ] Integrate Locations, Recents, mounted volumes, and Trash.
+- [ ] Support native Trash operations and restoration where available.
+- [ ] Integrate Quick Look and native thumbnail generation.
+- [ ] Display and edit Finder tags, colors, and extended metadata where supported.
+- [ ] Support macOS aliases, POSIX permissions, ACLs, and relevant extended attributes.
+- [ ] Handle application bundles, packages, and hidden system locations correctly.
+- [ ] Integrate the system Share Sheet, AirDrop where available, and Terminal or the configured terminal.
+- [ ] Delegate iPhone and iPad device management to supported system applications or workflows.
+- [ ] Implement and validate NSAccessibility and VoiceOver support.
+
+### Release and reliability
+
+- [ ] Signed Windows releases and signed, notarized macOS releases.
+- [ ] Installers, uninstallers, and reversible system integration settings.
+- [ ] Secure automatic updates with authenticity and integrity verification.
+- [ ] Cross-platform regression testing for operations, metadata, links, search, cloud storage, previews, and accessibility.
+- [ ] Test real storage types, including NTFS, APFS, exFAT, removable media, and SMB.
+- [ ] Test low disk space, permission denial, concurrent changes, interrupted transfers, and crashes.
+- [ ] Publish user documentation and an accurate platform feature/limitations matrix.
+
+**Exit criteria:** Users can set up Folio as their everyday folder browser where supported. The release meets the performance gates below, passes reliability and accessibility tests, and clearly documents unavoidable OS limitations.
+
+## Phase 5 — Advanced workflows and storage tools
+
+**Goal:** Offer practical power-user features beyond the default file managers without slowing down common operations.
+
+### Productivity
+
+- [ ] Named workspaces and tab groups with persistent layouts.
+- [ ] Advanced command palette actions for file management and workspace navigation.
+- [ ] Custom themes.
+- [ ] Configurable mouse gestures.
+- [ ] Cross-platform file tags and colors, with native interoperability where supported and a clear fallback elsewhere.
+- [ ] Persistent, searchable file-operation history with retention and privacy controls.
+- [ ] Git status indicators for files and directories in working trees, loaded without blocking navigation.
+
+### Advanced storage and file operations
+
+- [ ] File checksum calculation and verification.
+- [ ] Duplicate file detection using safe comparison and explicit user confirmation before deletion.
+- [ ] Folder comparison by name, size, date, and optional content hash.
+- [ ] Folder synchronization with dry runs, clear conflict handling, and explicit deletion safeguards.
+- [ ] Storage usage visualization and largest-file/folder discovery.
+- [ ] SFTP, WebDAV, and FTP access; prefer encrypted protocols and warn when FTP is unencrypted.
+- [ ] Configurable archive compression settings.
+- [ ] Archive integrity verification.
+- [ ] 3D model previews with resource limits.
+
+**Exit criteria:** Advanced features support real power-user workflows, destructive actions require appropriate safeguards, and benchmark results show no material regressions in routine navigation, search, or startup.
+
+## Phase 6 — Extensibility and continued optimization
+
+**Goal:** Extend Folio safely and refine it based on real workloads, without bloating the core application.
+
+### Extensibility
+
+- [ ] Documented, versioned plugin or extension interfaces.
+- [ ] Extensible preview providers for additional file formats.
+- [ ] Extension points for commands, context actions, metadata, and supported integrations.
+- [ ] Explicit extension permissions and resource limits; isolate untrusted extension work where practical.
+- [ ] Extension lifecycle management: enable, disable, update, and remove.
+- [ ] SDK documentation and example extensions.
+- [ ] Prevent extension failures from crashing or blocking the core application.
+
+### Performance and maintenance
+
+- [ ] Profile startup, navigation, rendering, search, thumbnails, and transfer workloads on both platforms.
+- [ ] Optimize indexing, caching, memory allocation, and large-directory updates using benchmark data.
+- [ ] Tune background work for low CPU usage, battery life, and slow storage.
+- [ ] Run long-duration stress tests and detect resource leaks.
+- [ ] Track performance regressions and filesystem compatibility in CI.
+- [ ] Improve platform integration as supported OS APIs evolve.
+- [ ] Audit dependencies, preview parsers, archive handling, updates, and extensions for security risks.
+
+**Exit criteria:** Extensions can add useful functionality without compromising stability, privacy, or performance. The core stays usable with no extensions installed.
+
+## Performance benchmark harness
+
+**Goal:** Give humans and coding agents the same repeatable measurement interface so they can identify bottlenecks, make a focused change, measure its impact, and detect regressions without manual UI interaction.
+
+### Benchmark command-line interface
+
+- [ ] Provide a single cross-platform `cargo perf` command (a proposed Cargo alias backed by a Rust benchmark runner).
+- [ ] Support the following command contract; keep usage documented and stable for agents.
+
+```sh
+# Fast feedback for routine changes
+cargo perf run --suite smoke --output target/perf/current.json
+
+# Record a baseline before changing code
+cargo perf run --suite smoke --output target/perf/baseline.json
+
+# Run one workload during optimization
+cargo perf run --scenario navigation.large --output target/perf/navigation.json
+
+# Compare matching runs and fail on confirmed regressions
+cargo perf compare --baseline target/perf/baseline.json --candidate target/perf/current.json
+
+# Full validation before merging or releasing
+cargo perf run --suite full --output target/perf/full.json
+
+# Show available suites, scenarios, and options
+cargo perf --help
+```
+
+These are planned commands, not commands verified against an existing implementation. The runner must build or locate the correct release binaries, exclude build time from runtime measurements, launch the real app where needed, and exit with a nonzero status on test failures or confirmed performance-gate failures.
+
+### Benchmark design
+
+- [ ] Generate deterministic, isolated fixture directories with fixed seeds: 100, 1,000, 10,000, 100,000, and 1,000,000 entries; include nested folders, mixed file sizes, images, and varied filenames. Generate fixtures outside measured intervals and validate their contents.
+- [ ] Provide a small smoke suite that targets a runtime under one minute on reference hardware, a focused single-scenario mode, and a full suite for larger and slower workloads.
+- [ ] Add microbenchmarks for filesystem enumeration, sorting, filtering, indexing, thumbnail decoding, and other hot paths as they are implemented.
+- [ ] Add end-to-end benchmarks that drive the real GPUI application through deterministic actions and measure actual rendered, usable UI states rather than only internal function completion. Do not count headless or mocked rendering as proof of UI performance.
+- [ ] Instrument process launch, first interactive frame, directory request, first usable list, full listing, input handling, frame presentation (where measurable), search results, thumbnail readiness, and file-operation completion. Use a monotonic clock and keep instrumentation overhead low.
+- [ ] Measure frame-time distributions, input-to-visible-response latency, missed frame budgets, CPU, peak and steady-state memory, and applicable throughput. Use platform-supported metrics and clearly label their semantics.
+- [ ] Automate controlled idle, navigation, scrolling, typing, preview, and transfer workloads, including interaction during concurrent background work and slow I/O.
+- [ ] Support configurable warm-up and repetition counts; report sample counts, median, p95, and other relevant statistics. Use enough samples to support percentile claims; flag small-sample results.
+- [ ] Separate cold process startup, cold filesystem-cache tests (only when cache state can be verified), and warm-cache tests. Do not claim a cold-cache result when the OS cache state is unknown.
+- [ ] Use timeouts, validate functional results, clean up only runner-owned fixtures, and distinguish failed, skipped, unsupported, noisy, and successful measurements. Never score a failed or incomplete action as fast.
+- [ ] Support native Windows and macOS profiling when a benchmark exposes a bottleneck; retain traces or profile artifact paths where available.
+
+### Scenario catalog
+
+| Scenario | Primary measurements | Required by |
+| --- | --- | --- |
+| `startup.cold`, `startup.warm` | Launch to first interactive frame, startup memory | Phase 1 |
+| `navigation.cached`, `navigation.uncached` | Action to first usable list, full listing time | Phase 1 |
+| `navigation.large` | First usable list, full enumeration, peak memory, cancellation | Phase 1 |
+| `view.sort`, `view.filter` | Action to updated visible results | Phase 1 |
+| `view.scroll`, `input.latency` | Frame times, missed frame budgets, input-to-visible-response latency | Phase 1 |
+| `resources.idle`, `resources.stress` | CPU, steady-state and peak memory, resource growth | Phase 1 |
+| `transfer.small_files`, `transfer.large_files` | Files/s, MB/s, completion time, data integrity | Phase 1 |
+| `concurrent.io` | UI latency during transfers, enumeration, and simulated slow I/O | Phase 1 |
+| `thumbnails.load`, `preview.open` | First visible thumbnail or preview, completion time, memory | Phase 1; expand in Phase 2 |
+| `archive.browse`, `archive.extract` | First usable listing, extraction throughput, responsiveness | Phase 2 |
+| `search.indexed`, `search.content` | Time to first results, total latency, correctness | Phase 3 |
+| `index.build`, `index.update` | Entries/s, update latency, CPU, memory, index size | Phase 3 |
+| `storage.network`, `storage.cloud` | Navigation latency, cancellation, UI responsiveness, unintended downloads | Phase 3 |
+| `integration.native` | Native icons, context menus, preview and metadata latency | Phase 4 |
+| `workflow.bulk`, `storage.scan` | Bulk operation and disk analysis throughput, responsiveness | Phases 2 and 5 |
+| `extensions.overhead` | Startup, navigation, memory and latency with extensions enabled | Phase 6 |
+
+### Results and regression checks
+
+- [ ] Write versioned JSON results and a concise terminal summary containing scenario IDs, metric names, units, samples or distributions, status, and applicable targets.
+- [ ] Record commit and dirty-tree state, build profile, runner and fixture versions, OS, CPU, RAM, GPU, refresh rate, storage, power mode where available, cache state, and benchmark configuration.
+- [ ] Store generated results under `target/perf/` (ignored by Git); retain reference baselines and CI artifacts separately. Do not overwrite a baseline when running a candidate.
+- [ ] Compare equivalent workloads, configurations, and machines only. Flag incompatible environments rather than presenting their results as reliable improvements or regressions.
+- [ ] Report absolute values, percentage changes, uncertainty or run-to-run variation, target status, and regressions in other metrics. Treat absolute targets and relative regressions as separate checks.
+- [ ] Start with a provisional 5% regression tolerance for stable latency/throughput metrics, adjusted using measured variance and absolute noise floors; define appropriate tolerances for memory, CPU, and frame metrics. Repeat borderline or noisy comparisons before failing a gate.
+- [ ] Run smoke benchmarks in CI where supported; run full native UI benchmarks on controlled Windows and macOS reference machines. Shared CI runners may report trends but must not enforce strict timing gates unless their variance is characterized.
+- [ ] Keep historical benchmark artifacts and document baseline changes. Never silently loosen targets, change workloads, or replace a baseline to make a regression pass.
+
+### Agent optimization loop
+
+For performance work, agents must:
+
+1. Run relevant correctness tests and capture a release-build baseline on the current machine.
+2. Select a measurable bottleneck or a missed target from the results; profile it when the cause is unclear.
+3. Make one focused optimization without changing intended behavior or weakening safety guarantees.
+4. Rerun the same scenario using the same fixture, settings, and environment; compare against the original baseline.
+5. Keep changes only when the improvement exceeds measurement noise and relevant correctness tests still pass. Revert ineffective changes and investigate regressions in other metrics.
+6. Repeat while there is a reproducible bottleneck and meaningful improvement. Stop when the target is met, gains fall within noise, or further optimization would harm correctness, UX, or maintainability.
+7. Run the broader smoke suite and relevant integration tests before finishing; use the full suite for high-risk changes and release validation. Report before/after metrics, test results, and any unverified platforms or scenarios.
+
+Agents must not optimize by skipping required work, hiding latency behind an incomplete UI, disabling safeguards, changing fixtures, suppressing failed results, or sacrificing file integrity. Keep the runner and measurement definitions independent of the code being optimized where practical.
+
+## Performance targets
+
+Performance is a release requirement across all phases, not a feature deferred until the end. The numbers below are proposed targets, not measured results. Record hardware, OS, storage, dataset, cache state, sample count, and percentile for every benchmark.
+
+| Metric | Proposed target | Measurement |
+| --- | --- | --- |
+| Cold startup | <= 300 ms | Process launch to first interactive window on reference hardware; report cold and warm cache results separately. |
+| Cached folder navigation | <= 50 ms | User action to first usable file list, p95. |
+| Scrolling | Up to 120 FPS | Sustain the display refresh rate on reference hardware, with a frame budget of 8.33 ms at 120 Hz or 16.67 ms at 60 Hz. |
+| Idle memory | <= 100 MB | Application-owned memory using a documented OS-specific metric, after settling with a typical folder open; include helper processes if used. |
+| Idle CPU usage | <= 0.1% | Average process CPU consumption over a defined idle interval, using a documented normalization. |
+| Large directory support | 1,000,000+ entries | Browse, scroll, filter, and cancel loading without exhausting memory or making the UI unresponsive. |
+| Indexed search latency | <= 50 ms | Query to first usable results on a representative, ready local index, p95. |
+| UI blocked by filesystem I/O | 0 frames | No synchronous filesystem I/O on the UI thread; verify under slow disk, network, and concurrent transfer workloads. |
+
+- [ ] Establish Windows and macOS reference machines and benchmark datasets.
+- [ ] Benchmark cold/warm startup, cached/uncached navigation, large directories, thumbnails, search, transfer throughput, idle usage, and concurrent workloads.
+- [ ] Record first usable results separately from full enumeration or indexing completion.
+- [ ] Measure input latency and frame-time distributions, not just average FPS.
+- [ ] Benchmark local SSDs, slower and removable media, network shares, and cloud placeholders separately.
+- [ ] Publish benchmark results and track regressions between releases.
+- [ ] Add performance regression checks with tolerances based on measured benchmark variance.
+- [ ] Revisit numerical targets if measurements show they are impractical on reference hardware; document any changes.
+
+## Quality gates for every phase
+
+- [ ] Run core unit tests, filesystem integration tests, and UI tests on Windows and macOS.
+- [ ] Test normal operations, cancellation, errors, concurrency, and recovery using isolated test directories.
+- [ ] Verify file contents and supported metadata after copy, move, rename, and restore operations.
+- [ ] Test platform-specific paths, links, permissions, special files, and files changed by other processes.
+- [ ] Verify no blocking filesystem work runs on the UI thread.
+- [ ] Run applicable benchmark suites and compare against a compatible measured baseline; verify startup, navigation, scrolling, memory, and CPU targets and investigate confirmed regressions.
+- [ ] Validate keyboard navigation, focus, scaling, themes, and accessibility for changed workflows.
+- [ ] Document feature differences, unsupported operations, and known issues without claiming unsupported parity.
+
+## Scope and platform limitations
+
+Folio aims to replace the file-management role of Finder and File Explorer, not every function of the operating system shell.
+
+Out of scope:
+
+- Replacing the Windows desktop, taskbar, Start menu, or the macOS Finder system process.
+- Replacing system-wide Open/Save dialogs used by other applications.
+- Guaranteeing interception of every OS shortcut or application request that launches Finder or Explorer directly.
+- Loading every third-party shell or Finder extension regardless of public API support.
+- DLL injection, unsupported system hooks, system file modifications, or disabling OS security features.
+- Building a cloud synchronization engine, office editor, AI-first file manager, or unrelated desktop utilities.
+
+Prefer supported native APIs, user-controlled settings, and explicit delegation to system applications when full integration is not possible.
