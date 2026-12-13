@@ -100,7 +100,24 @@ fn preserves_non_utf8_names_and_does_not_follow_links() {
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
     let parent = tempdir().unwrap();
     let name = OsStr::from_bytes(b"bad-\xff");
-    fs::write(parent.path().join(name), []).unwrap();
+    let written = fs::write(parent.path().join(name), []);
+    // APFS rejects invalid UTF-8 before read_dir can see the entry. Still
+    // exercise the symlink and a native filename on that volume.
+    #[cfg(target_os = "macos")]
+    let name = if written
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(92))
+    {
+        assert!(!parent.path().join(name).exists());
+        let valid = OsStr::new("書類");
+        fs::write(parent.path().join(valid), []).unwrap();
+        valid
+    } else {
+        written.unwrap();
+        name
+    };
+    #[cfg(not(target_os = "macos"))]
+    written.unwrap();
     symlink(parent.path(), parent.path().join("cycle")).unwrap();
     let directory = read_all(parent.path());
     assert_eq!(directory.len(), 2);

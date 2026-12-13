@@ -16,7 +16,13 @@ use gpui_kit::{
     *,
 };
 
-use super::Browser;
+use super::{
+    Browser,
+    commands::{EditKind, Request},
+    projection::{Layout, type_name},
+    selection::SelectedFiles,
+};
+use std::path::{Path, PathBuf};
 
 actions!(
     folio,
@@ -27,7 +33,6 @@ actions!(
         HomeFolder,
         Refresh,
         NewWindow,
-        CloseWindow,
         EditAddress,
         FilterFolder,
         Dismiss,
@@ -41,6 +46,7 @@ actions!(
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    super::controls::bind_keys(cx);
     let list = Some("FileList");
     let browser = Some("Folio");
     let mac = cfg!(target_os = "macos");
@@ -55,7 +61,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new(if mac { "cmd-r" } else { "f5" }, Refresh, browser),
         KeyBinding::new(if mac { "cmd-n" } else { "ctrl-n" }, NewWindow, browser),
-        KeyBinding::new(if mac { "cmd-w" } else { "ctrl-w" }, CloseWindow, browser),
         KeyBinding::new(
             if mac { "cmd-shift-g" } else { "ctrl-l" },
             EditAddress,
@@ -76,14 +81,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-fn focus_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+pub(super) fn focus_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     input.update(cx, |input, cx| {
         input.focus(window, cx);
         input.select_all(window, cx);
     });
 }
 
-fn tool(id: &'static str, label: &'static str, icon: IconName) -> Button {
+pub(super) fn tool(id: &'static str, label: &'static str, icon: IconName) -> Button {
     Button::new(id)
         .ghost()
         .small()
@@ -113,7 +118,11 @@ impl Browser {
 
     fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         self.show_hidden = !self.show_hidden;
-        self.filter_rows(cx);
+        if self.recursive {
+            self.refresh(cx);
+        } else {
+            self.filter_rows(cx);
+        }
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -147,17 +156,30 @@ impl Browser {
                         |this, _, window, cx| this.visit(this.home.clone(), window, cx),
                     ))),
             )
+            .when(self.address_open, |bar| {
+                bar.child(
+                    div().flex_1().min_w_0().key_context("FolioAddress").child(
+                        Input::new(&self.address)
+                            .id("address")
+                            .small()
+                            .aria_label("Folder path"),
+                    ),
+                )
+            })
+            .when(!self.address_open, |bar| {
+                bar.child(self.breadcrumbs(cx)).child(
+                    tool("edit-location", "Edit folder path", IconName::Pencil)
+                        .on_click(cx.listener(|this, _, w, cx| this.edit_address(w, cx))),
+                )
+            })
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.address)
-                        .id("address")
-                        .small()
-                        .aria_label("Folder path"),
-                ),
-            )
-            .child(
-                tool("refresh", "Refresh", IconName::RefreshCw)
-                    .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
+                tool("refresh", "Refresh", IconName::RefreshCw).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.refresh(cx);
+                        this.load_places(cx);
+                        this.focus.focus(window, cx);
+                    },
+                )),
             )
             .child(
                 div().w_48().child(
@@ -171,17 +193,28 @@ impl Browser {
             )
     }
 
+    fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_open = true;
+        focus_input(&self.address, window, cx);
+        cx.notify();
+    }
+
     fn row(&self, position: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = self.rows[position];
         let entry = self.directory.entry(id);
-        let selected = Some(position) == self.cursor;
-        let name = SharedString::from(entry.name().to_string_lossy().into_owned());
-        let (icon, kind) = match entry.kind() {
-            EntryKind::Folder => (IconName::Folder, "Folder"),
-            EntryKind::File => (IconName::File, "File"),
-            EntryKind::Link => (IconName::Link, "Link"),
-            EntryKind::Other => (IconName::File, "Other"),
+        let selected = self.selection.contains(position);
+        let grid = self.options.layout == Layout::Grid;
+        let details = self.options.layout == Layout::Details;
+        let folder = entry.kind() == EntryKind::Folder;
+        let name = if self.options.extensions || entry.kind() != EntryKind::File {
+            entry.file_name()
+        } else {
+            Path::new(entry.file_name())
+                .file_stem()
+                .unwrap_or(entry.file_name())
         };
+        let name = SharedString::from(name.to_string_lossy().into_owned());
+        let kind = type_name(entry);
         let theme = cx.theme();
         let hover = theme.muted;
         let tint = if selected {
@@ -189,37 +222,172 @@ impl Browser {
         } else {
             theme.muted_foreground
         };
+        let edge = if grid {
+            if self.options.large_icons {
+                rems(5.)
+            } else {
+                rems(3.)
+            }
+        } else {
+            rems(1.)
+        };
+        let icon = if let Some(image) = self.media.image(id, grid) {
+            img(image)
+                .object_fit(ObjectFit::Contain)
+                .size(edge)
+                .into_any_element()
+        } else {
+            Icon::new(if folder {
+                IconName::Folder
+            } else if entry.kind() == EntryKind::Link {
+                IconName::Link
+            } else {
+                IconName::File
+            })
+            .size(edge)
+            .text_color(tint)
+            .into_any_element()
+        };
+        let first_group = self.options.grouped
+            && (position == 0 || type_name(self.directory.entry(self.rows[position - 1])) != kind);
+        let detail = self.media.details.get(&id);
+        let editing = self.commands.editing.as_ref().filter(|editor| {
+            editor.kind == EditKind::Rename && self.cursor == Some(position) && !grid
+        });
+        let label = if let Some(editor) = editing {
+            Input::new(&editor.input)
+                .id("item-name")
+                .aria_label("Rename")
+                .small()
+                .into_any_element()
+        } else {
+            div().truncate().child(name.clone()).into_any_element()
+        };
+        let path = self.path().join(entry.name());
+        let drag = FileDrag {
+            selection: if selected {
+                Some(self.selected_files())
+            } else {
+                None
+            },
+            path: path.clone(),
+            folder,
+        };
+        let generation = self.generation;
         h_flex()
             .id(("entry", id))
             .test_support()
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
-            .w_full()
-            .h_8()
+            .when(grid, |row| {
+                row.flex_col()
+                    .justify_center()
+                    .w(relative(1. / self.columns as f32))
+                    .h_full()
+                    .gap_1()
+            })
+            .when(!grid, |row| row.w_full().h_8().gap_2())
+            .when(first_group, |row| {
+                row.border_t_1()
+                    .border_color(theme.border)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
             .px_3()
-            .gap_2()
             .text_sm()
-            .when(selected, |row| {
+            .when(self.cursor == Some(position), |row| {
                 row.aria_active_descendant()
-                    .bg(theme.primary)
-                    .text_color(theme.primary_foreground)
+            })
+            .when(selected, |row| {
+                row.bg(theme.primary).text_color(theme.primary_foreground)
             })
             .when(!selected, |row| row.hover(move |row| row.bg(hover)))
-            .child(Icon::new(icon).small().text_color(tint))
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(div().w_24().text_color(tint).child(kind))
+            .child(icon)
+            .child(
+                div()
+                    .min_w_0()
+                    .when(grid, |label| label.w_full().text_center())
+                    .when(!grid, |label| label.flex_1())
+                    .child(label),
+            )
+            .when(self.recursive && !grid, |row| {
+                row.child(
+                    div()
+                        .w(rems(9.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(tint)
+                        .child(
+                            Path::new(entry.name())
+                                .parent()
+                                .unwrap_or_else(|| Path::new(""))
+                                .display()
+                                .to_string(),
+                        ),
+                )
+            })
+            .when(!grid || self.options.grouped, |row| {
+                row.child(div().w_20().truncate().text_color(tint).child(kind))
+            })
+            .when(details && self.options.size_column, |row| {
+                row.child(
+                    div()
+                        .w_20()
+                        .text_right()
+                        .text_xs()
+                        .child(detail.map(|value| value.size.clone()).unwrap_or_default()),
+                )
+            })
+            .when(details && self.options.date_column, |row| {
+                row.child(
+                    div()
+                        .w_40()
+                        .text_right()
+                        .text_xs()
+                        .child(detail.map(|value| value.date.clone()).unwrap_or_default()),
+                )
+            })
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                // A background sort can finish between pointer down and up.
-                if this.rows.get(position) != Some(&id) {
+                if this.generation != generation
+                    || this.rows.get(position) != Some(&id)
+                    || this.commands.editing.is_some()
+                {
                     return;
                 }
                 this.focus.focus(window, cx);
-                this.select(position, cx);
+                let modifiers = click.modifiers();
+                this.select_with(position, modifiers.shift, modifiers.secondary(cx), cx);
                 if click.click_count() == 2 {
                     this.open_selected(window, cx);
                 }
             }))
+            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .external_drag_payload::<FileDrag>(|drag, _, _| {
+                Some(ExternalDragPayload::Files(FileDragPaths::new(drag.items())))
+            })
+            .when(folder, |row| {
+                let dest = path.clone();
+                row.on_drop(cx.listener(move |this, drag: &FileDrag, window, cx| {
+                    cx.stop_propagation();
+                    this.run(
+                        Request::Drop(
+                            drag.items().into_iter().map(|(path, _)| path).collect(),
+                            dest.clone(),
+                            window.modifiers().shift,
+                        ),
+                        cx,
+                    );
+                }))
+                .on_drop(cx.listener(
+                    move |this, paths: &ExternalPaths, _, cx| {
+                        cx.stop_propagation();
+                        this.run(
+                            Request::Drop(paths.paths().to_vec(), path.clone(), false),
+                            cx,
+                        );
+                    },
+                ))
+            })
     }
 
     fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -235,20 +403,38 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_key_down(
+                cx.listener(|this, key: &KeyDownEvent, _, cx| this.type_to_select(key, cx)),
+            )
             .on_action(cx.listener(|this, _: &PreviousRow, _, cx| {
-                this.select(this.cursor.map_or(0, |row| row.saturating_sub(1)), cx);
+                this.step(-(this.columns as isize), false, cx)
             }))
-            .on_action(cx.listener(|this, _: &NextRow, _, cx| {
-                this.select(this.cursor.map_or(0, |row| row + 1), cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &NextRow, _, cx| this.step(this.columns as isize, false, cx)),
+            )
             .on_action(cx.listener(|this, _: &FirstRow, _, cx| this.select(0, cx)))
             .on_action(cx.listener(|this, _: &LastRow, _, cx| this.select(usize::MAX, cx)))
             .on_action(
                 cx.listener(|this, _: &OpenSelected, window, cx| this.open_selected(window, cx)),
-            );
-
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.run(
+                    Request::Drop(paths.paths().to_vec(), this.path().to_owned(), false),
+                    cx,
+                )
+            }))
+            .on_drop(cx.listener(|this, drag: &FileDrag, window, cx| {
+                this.run(
+                    Request::Drop(
+                        drag.items().into_iter().map(|(path, _)| path).collect(),
+                        this.path().to_owned(),
+                        window.modifiers().shift,
+                    ),
+                    cx,
+                );
+            }));
         if self.rows.is_empty() {
-            let message = if let Some(error) = &self.error {
+            let message = if let Some(error) = self.filter_error.as_ref().or(self.error.as_ref()) {
                 error.as_str()
             } else if !self.directory.is_complete() {
                 "Loading folder…"
@@ -268,13 +454,31 @@ impl Browser {
                     .child(message.to_owned()),
             );
         } else {
+            let columns = self.columns;
             panel = panel
                 .child(
                     uniform_list(
                         "file-rows",
-                        self.rows.len(),
-                        cx.processor(|this, visible: Range<usize>, _, cx| {
-                            visible.map(|row| this.row(row, cx)).collect()
+                        self.rows.len().div_ceil(columns),
+                        cx.processor(move |this, visible: Range<usize>, _, cx| {
+                            this.request_media(visible.start * columns..visible.end * columns, cx);
+                            visible
+                                .map(|line| {
+                                    let range =
+                                        line * columns..((line + 1) * columns).min(this.rows.len());
+                                    let cells = range.map(|position| this.row(position, cx));
+                                    h_flex()
+                                        .w_full()
+                                        .when(this.options.layout == Layout::Grid, |row| {
+                                            if this.options.large_icons {
+                                                row.h_32()
+                                            } else {
+                                                row.h_24()
+                                            }
+                                        })
+                                        .children(cells)
+                                })
+                                .collect()
                         }),
                     )
                     .track_scroll(&self.scroll)
@@ -284,10 +488,11 @@ impl Browser {
         }
         panel
     }
-
     fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
-        let label = if self.error.is_some() {
+        let label = if self.directory.skipped() > 0 {
+            format!("{count} items · {} inaccessible", self.directory.skipped())
+        } else if self.error.is_some() {
             format!("{count} items · Couldn’t finish reading this folder")
         } else if !self.directory.is_complete() {
             format!("{count} items · Loading…")
@@ -317,6 +522,13 @@ impl Browser {
                     .text_color(cx.theme().muted_foreground)
                     .child(label),
             )
+            .when(self.selection.count() > 0, |bar| {
+                bar.child(
+                    div()
+                        .text_xs()
+                        .child(format!("{} selected", self.selection.count())),
+                )
+            })
             .child(
                 Checkbox::new("show-hidden")
                     .small()
@@ -327,9 +539,46 @@ impl Browser {
     }
 }
 
-impl Render for Browser {
+#[derive(Clone)]
+struct FileDrag {
+    selection: Option<SelectedFiles>,
+    path: PathBuf,
+    folder: bool,
+}
+
+impl FileDrag {
+    fn items(&self) -> Vec<(PathBuf, bool)> {
+        if let Some(files) = &self.selection {
+            files.items().collect()
+        } else {
+            vec![(self.path.clone(), self.folder)]
+        }
+    }
+}
+impl Render for FileDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+        div().p_2().bg(cx.theme().popover).text_sm().child(
+            self.path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = (window.viewport_size().width / window.rem_size())
+            - if self.sidebar { 11. } else { 0. }
+            - if self.media.open { 16. } else { 0. };
+        self.columns = if self.options.layout == Layout::Grid {
+            ((width / if self.options.large_icons { 10. } else { 7. }).floor() as usize).max(1)
+        } else {
+            1
+        };
+        let root = v_flex()
+            .id("browser")
             .key_context("Folio")
             .size_full()
             .bg(cx.theme().background)
@@ -340,29 +589,112 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &HomeFolder, window, cx| {
                 this.visit(this.home.clone(), window, cx)
             }))
-            .on_action(cx.listener(|this, _: &Refresh, window, cx| this.load(window, cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.refresh(cx);
+                this.load_places(cx);
+            }))
             .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
-                crate::open_browser(this.home.clone(), this.history.path().to_owned(), cx);
+                crate::open_browser(this.home.clone(), this.path().to_owned(), cx)
             }))
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
-            .on_action(cx.listener(|this, _: &EditAddress, window, cx| {
-                focus_input(&this.address, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &EditAddress, window, cx| this.edit_address(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &FilterFolder, window, cx| {
                 focus_input(&this.filter, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                this.address.update(cx, |input, cx| {
-                    input.set_value(this.history.path().display().to_string(), window, cx)
+                if this.commands.is_confirming()
+                    || this.commands.editing.is_some()
+                    || this.is_busy()
+                {
+                    this.cancel_command(window, cx);
+                    return;
+                }
+                this.notice = None;
+                this.address_open = false;
+                this.suggestion = None;
+                this.address.update(cx, |field, cx| {
+                    field.set_value(this.path().display().to_string(), window, cx)
                 });
                 this.filter
-                    .update(cx, |input, cx| input.set_value("", window, cx));
+                    .update(cx, |field, cx| field.set_value("", window, cx));
                 this.focus.focus(window, cx);
-                this.filter_rows(cx);
-            }))
+                if this.recursive {
+                    this.recursive = false;
+                    this.refresh(cx);
+                } else {
+                    this.filter_rows(cx);
+                }
+                cx.notify();
+            }));
+        self.install_actions(root, cx)
             .child(self.toolbar(cx))
-            .child(self.file_list(cx))
+            .when_some(
+                self.suggestion.clone().filter(|_| self.address_open),
+                |panel, suggestion| {
+                    panel.child(
+                        Button::new("suggestion")
+                            .ghost()
+                            .small()
+                            .label(suggestion.display().to_string())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.visit(suggestion.clone(), window, cx)
+                            })),
+                    )
+                },
+            )
+            .child(self.tools(cx))
+            .children(self.command_panel(cx))
+            .when_some(self.notice.clone(), |panel, notice| {
+                panel.child(
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().text_sm().child(notice))
+                        .child(tool("dismiss-notice", "Dismiss", IconName::Close).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.notice = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
+            .child(
+                h_flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .when(self.sidebar, |panel| panel.child(self.sidebar_view(cx)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .when(self.options.layout == Layout::Details, |panel| {
+                                panel.child(
+                                    h_flex()
+                                        .px_3()
+                                        .gap_2()
+                                        .h_7()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(div().flex_1().child("Name"))
+                                        .child(div().w_20().child("Type"))
+                                        .when(self.options.size_column, |row| {
+                                            row.child(div().w_20().text_right().child("Size"))
+                                        })
+                                        .when(self.options.date_column, |row| {
+                                            row.child(div().w_40().text_right().child("Modified"))
+                                        }),
+                                )
+                            })
+                            .child(self.file_list(cx)),
+                    )
+                    .when(self.media.open, |panel| panel.child(self.preview_view(cx))),
+            )
             .child(self.status(cx))
     }
 }

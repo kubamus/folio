@@ -1,0 +1,427 @@
+use super::{
+    Browser,
+    commands::{EditKind, Request},
+    projection::{Layout, Sort},
+    view::tool,
+};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        menu::DropdownMenu,
+    },
+    *,
+};
+
+actions!(
+    folio,
+    [
+        CreateFile,
+        CreateFolder,
+        Rename,
+        CopyItems,
+        CutItems,
+        PasteItems,
+        Duplicate,
+        Recycle,
+        DeleteForever,
+        UndoOperation,
+        RedoOperation,
+        SelectAllItems,
+        ShowProperties,
+        TogglePreview,
+        ToggleSidebar,
+        ListView,
+        DetailsView,
+        GridView,
+        SortName,
+        SortSize,
+        SortDate,
+        SortType,
+        ReverseSort,
+        GroupType,
+        ToggleExtensions,
+        SizeColumn,
+        DateColumn,
+        IconSize,
+        Recursive,
+        OpenSystem,
+        CompletePath,
+        ExtendUp,
+        ExtendDown,
+        MoveLeft,
+        MoveRight,
+        ExtendFirst,
+        ExtendLast,
+    ]
+);
+
+pub(super) fn bind_keys(cx: &mut App) {
+    let list = Some("FileList");
+    let app = Some("Folio");
+    let mac = cfg!(target_os = "macos");
+    cx.bind_keys([
+        KeyBinding::new(
+            if mac { "cmd-shift-n" } else { "ctrl-shift-n" },
+            CreateFolder,
+            app,
+        ),
+        KeyBinding::new(
+            if mac { "cmd-alt-n" } else { "ctrl-alt-n" },
+            CreateFile,
+            app,
+        ),
+        KeyBinding::new("f2", Rename, list),
+        KeyBinding::new(if mac { "cmd-c" } else { "ctrl-c" }, CopyItems, list),
+        KeyBinding::new(if mac { "cmd-x" } else { "ctrl-x" }, CutItems, list),
+        KeyBinding::new(if mac { "cmd-v" } else { "ctrl-v" }, PasteItems, list),
+        KeyBinding::new(if mac { "cmd-d" } else { "ctrl-d" }, Duplicate, list),
+        KeyBinding::new(if mac { "cmd-backspace" } else { "delete" }, Recycle, list),
+        KeyBinding::new(
+            if mac {
+                "cmd-alt-backspace"
+            } else {
+                "shift-delete"
+            },
+            DeleteForever,
+            list,
+        ),
+        KeyBinding::new(if mac { "cmd-z" } else { "ctrl-z" }, UndoOperation, list),
+        KeyBinding::new(
+            if mac { "cmd-shift-z" } else { "ctrl-y" },
+            RedoOperation,
+            list,
+        ),
+        KeyBinding::new(if mac { "cmd-a" } else { "ctrl-a" }, SelectAllItems, list),
+        KeyBinding::new(
+            if mac { "cmd-i" } else { "alt-enter" },
+            ShowProperties,
+            list,
+        ),
+        KeyBinding::new(if mac { "cmd-alt-p" } else { "alt-p" }, TogglePreview, app),
+        KeyBinding::new(if mac { "cmd-1" } else { "ctrl-1" }, ListView, app),
+        KeyBinding::new(if mac { "cmd-2" } else { "ctrl-2" }, DetailsView, app),
+        KeyBinding::new(if mac { "cmd-3" } else { "ctrl-3" }, GridView, app),
+        KeyBinding::new(
+            if mac { "cmd-shift-f" } else { "ctrl-shift-f" },
+            Recursive,
+            app,
+        ),
+        KeyBinding::new("shift-up", ExtendUp, list),
+        KeyBinding::new("shift-down", ExtendDown, list),
+        KeyBinding::new("shift-home", ExtendFirst, list),
+        KeyBinding::new("shift-end", ExtendLast, list),
+        KeyBinding::new("left", MoveLeft, list),
+        KeyBinding::new("right", MoveRight, list),
+        KeyBinding::new("tab", CompletePath, Some("FolioAddress")),
+    ]);
+}
+
+impl Browser {
+    fn layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.options.layout = layout;
+        self.media.reset();
+        self.update_preview(cx);
+        self.scroll = UniformListScrollHandle::default();
+        cx.notify();
+    }
+
+    fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        self.options.descending = self.options.sort == sort && !self.options.descending;
+        self.options.sort = sort;
+        self.filter_rows(cx);
+    }
+
+    fn preview(&mut self, properties: bool, cx: &mut Context<Self>) {
+        self.media.open = !self.media.open || self.media.properties != properties;
+        self.media.properties = properties;
+        self.update_preview(cx);
+        cx.notify();
+    }
+
+    fn recursive_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recursive = !self.recursive;
+        self.reselect = None;
+        self.reload(cx);
+        if self.recursive {
+            super::view::focus_input(&self.filter, window, cx);
+        }
+    }
+
+    pub(super) fn install_actions(
+        &self,
+        panel: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        panel
+            .on_action(cx.listener(|this, _: &CreateFile, w, cx| this.edit(EditKind::File, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CreateFolder, w, cx| this.edit(EditKind::Folder, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Rename, w, cx| this.edit(EditKind::Rename, w, cx)))
+            .on_action(cx.listener(|this, _: &CopyItems, _, cx| this.copy_selection(false, cx)))
+            .on_action(cx.listener(|this, _: &CutItems, _, cx| this.copy_selection(true, cx)))
+            .on_action(cx.listener(|this, _: &PasteItems, _, cx| {
+                this.run(Request::Paste(this.path().to_owned()), cx)
+            }))
+            .on_action(cx.listener(|this, _: &Duplicate, _, cx| {
+                this.run(Request::Duplicate(this.selected_files()), cx)
+            }))
+            .on_action(cx.listener(|this, _: &Recycle, _, cx| this.confirm_delete(false, cx)))
+            .on_action(cx.listener(|this, _: &DeleteForever, _, cx| this.confirm_delete(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &UndoOperation, _, cx| this.history_command(false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &RedoOperation, _, cx| this.history_command(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectAllItems, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &ShowProperties, _, cx| this.preview(true, cx)))
+            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| this.preview(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar = !this.sidebar;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ListView, _, cx| this.layout(Layout::List, cx)))
+            .on_action(cx.listener(|this, _: &DetailsView, _, cx| this.layout(Layout::Details, cx)))
+            .on_action(cx.listener(|this, _: &GridView, _, cx| this.layout(Layout::Grid, cx)))
+            .on_action(cx.listener(|this, _: &SortName, _, cx| this.set_sort(Sort::Name, cx)))
+            .on_action(cx.listener(|this, _: &SortType, _, cx| this.set_sort(Sort::Type, cx)))
+            .on_action(cx.listener(|this, _: &SortSize, _, cx| this.set_sort(Sort::Size, cx)))
+            .on_action(cx.listener(|this, _: &SortDate, _, cx| this.set_sort(Sort::Modified, cx)))
+            .on_action(cx.listener(|this, _: &ReverseSort, _, cx| {
+                this.options.descending = !this.options.descending;
+                this.filter_rows(cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupType, _, cx| {
+                this.options.grouped = !this.options.grouped;
+                this.filter_rows(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExtensions, _, cx| {
+                this.options.extensions = !this.options.extensions;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SizeColumn, _, cx| {
+                this.options.size_column = !this.options.size_column;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &DateColumn, _, cx| {
+                this.options.date_column = !this.options.date_column;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &IconSize, _, cx| {
+                this.options.large_icons = !this.options.large_icons;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Recursive, w, cx| this.recursive_search(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenSystem, _, cx| {
+                if let Some(id) = this.selected_id() {
+                    cx.open_with_system(&this.path().join(this.directory.entry(id).name()));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CompletePath, window, cx| {
+                if let Some(path) = this.suggestion.take() {
+                    this.address.update(cx, |field, cx| {
+                        field.set_value(path.display().to_string(), window, cx)
+                    });
+                } else {
+                    window.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| {
+                this.step(-(this.columns as isize), true, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtendDown, _, cx| {
+                    this.step(this.columns as isize, true, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendFirst, _, cx| this.select_with(0, true, false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExtendLast, _, cx| {
+                this.select_with(this.rows.len().saturating_sub(1), true, false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.step(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &MoveRight, _, cx| this.step(1, false, cx)))
+    }
+
+    pub(super) fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let options = self.options;
+        let focus = self.focus.clone();
+        let file_focus = focus.clone();
+        let selected = self.selection.count();
+        let busy = self.is_busy() || self.commands.is_confirming();
+        let undo = self.commands.has_undo();
+        let redo = self.commands.has_redo();
+        let undo_label = if self.commands.restore_available() {
+            "Restore from trash"
+        } else {
+            "Undo"
+        };
+        let preview = self.media.open;
+        let sidebar = self.sidebar;
+        let view = Button::new("view-menu")
+            .ghost()
+            .small()
+            .label("View")
+            .icon(IconName::ChevronDown)
+            .dropdown_menu(move |menu, _, _| {
+                menu.action_context(focus.clone())
+                    .menu_with_check("List", options.layout == Layout::List, Box::new(ListView))
+                    .menu_with_check(
+                        "Details",
+                        options.layout == Layout::Details,
+                        Box::new(DetailsView),
+                    )
+                    .menu_with_check("Grid", options.layout == Layout::Grid, Box::new(GridView))
+                    .separator()
+                    .menu_with_check(
+                        "Sort by name",
+                        options.sort == Sort::Name,
+                        Box::new(SortName),
+                    )
+                    .menu_with_check(
+                        "Sort by type",
+                        options.sort == Sort::Type,
+                        Box::new(SortType),
+                    )
+                    .menu_with_check(
+                        "Sort by size",
+                        options.sort == Sort::Size,
+                        Box::new(SortSize),
+                    )
+                    .menu_with_check(
+                        "Sort by date",
+                        options.sort == Sort::Modified,
+                        Box::new(SortDate),
+                    )
+                    .menu_with_check("Descending", options.descending, Box::new(ReverseSort))
+                    .menu_with_check("Group by type", options.grouped, Box::new(GroupType))
+                    .separator()
+                    .menu_with_check(
+                        "File extensions",
+                        options.extensions,
+                        Box::new(ToggleExtensions),
+                    )
+                    .menu_with_check("Size column", options.size_column, Box::new(SizeColumn))
+                    .menu_with_check("Date column", options.date_column, Box::new(DateColumn))
+                    .menu_with_check("Large icons", options.large_icons, Box::new(IconSize))
+                    .menu_with_check("Sidebar", sidebar, Box::new(ToggleSidebar))
+                    .menu_with_check("Preview", preview, Box::new(TogglePreview))
+            });
+        h_flex()
+            .flex_shrink_0()
+            .px_3()
+            .py_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                tool("sidebar", "Sidebar", IconName::PanelLeft)
+                    .selected(sidebar)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar = !this.sidebar;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                tool("new-folder", "New folder", IconName::FolderPlus)
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.edit(EditKind::Folder, window, cx)),
+                    ),
+            )
+            .child(
+                tool("new-file", "New file", IconName::FilePlus)
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.edit(EditKind::File, window, cx)),
+                    ),
+            )
+            .child(
+                tool("cut", "Cut", IconName::Scissors)
+                    .disabled(selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_selection(true, cx))),
+            )
+            .child(
+                tool("copy", "Copy", IconName::Copy)
+                    .disabled(selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_selection(false, cx))),
+            )
+            .child(
+                tool("paste", "Paste", IconName::ClipboardPaste)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run(Request::Paste(this.path().to_owned()), cx)
+                    })),
+            )
+            .child(
+                tool("rename", "Rename", IconName::Pencil)
+                    .disabled(busy || selected != 1)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.edit(EditKind::Rename, window, cx)),
+                    ),
+            )
+            .child(
+                tool("trash", "Move to trash", IconName::Trash)
+                    .disabled(busy || selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(false, cx))),
+            )
+            .child(
+                tool("undo", undo_label, IconName::Undo2)
+                    .disabled(busy || !undo)
+                    .on_click(cx.listener(|this, _, _, cx| this.history_command(false, cx))),
+            )
+            .child(
+                tool("redo", "Redo", IconName::Redo2)
+                    .disabled(busy || !redo)
+                    .on_click(cx.listener(|this, _, _, cx| this.history_command(true, cx))),
+            )
+            .child(
+                tool("more", "More file actions", IconName::Ellipsis).dropdown_menu(
+                    move |menu, _, _| {
+                        menu.action_context(file_focus.clone())
+                            .menu_with_enable(
+                                "Open with system",
+                                Box::new(OpenSystem),
+                                selected == 1,
+                            )
+                            .menu_with_enable(
+                                "Duplicate",
+                                Box::new(Duplicate),
+                                selected > 0 && !busy,
+                            )
+                            .menu_with_enable("Properties", Box::new(ShowProperties), selected == 1)
+                            .menu("Select all", Box::new(SelectAllItems))
+                            .menu_with_enable(undo_label, Box::new(UndoOperation), undo && !busy)
+                            .separator()
+                            .menu_with_enable(
+                                "Delete permanently…",
+                                Box::new(DeleteForever),
+                                selected > 0 && !busy,
+                            )
+                    },
+                ),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("recursive")
+                    .ghost()
+                    .small()
+                    .selected(self.recursive)
+                    .label(if self.recursive {
+                        "Stop search"
+                    } else {
+                        "Subfolders"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.recursive_search(window, cx))),
+            )
+            .child(view)
+            .child(
+                tool("preview", "Preview", IconName::PanelRight)
+                    .selected(preview)
+                    .on_click(cx.listener(|this, _, _, cx| this.preview(false, cx))),
+            )
+    }
+}

@@ -2,7 +2,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, DirEntry, ReadDir},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -41,10 +41,19 @@ impl Entry {
 
         // Windows already supplies attributes with the directory record.
         #[cfg(windows)]
-        let hidden = {
+        let (hidden, kind) = {
             use std::os::windows::fs::MetadataExt;
             const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-            entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+            let metadata = entry.metadata()?;
+            let kind = if folio_platform::is_redirect(&metadata) {
+                EntryKind::Link
+            } else {
+                kind
+            };
+            (
+                metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0,
+                kind,
+            )
         };
         #[cfg(not(windows))]
         let hidden = name.as_encoded_bytes().starts_with(b".");
@@ -54,6 +63,14 @@ impl Entry {
 
     pub fn name(&self) -> &OsStr {
         &self.name
+    }
+
+    pub fn file_name(&self) -> &OsStr {
+        Path::new(&self.name).file_name().unwrap_or(&self.name)
+    }
+
+    pub fn extension(&self) -> &OsStr {
+        Path::new(&self.name).extension().unwrap_or_default()
     }
 
     pub fn kind(&self) -> EntryKind {
@@ -89,6 +106,8 @@ pub struct Directory {
     pages: Vec<Arc<[Entry]>>,
     len: usize,
     sorted: Option<Arc<[usize]>>,
+    skipped: usize,
+    recursive: bool,
 }
 
 impl Directory {
@@ -102,6 +121,10 @@ impl Directory {
 
     pub fn is_complete(&self) -> bool {
         self.sorted.is_some()
+    }
+
+    pub fn skipped(&self) -> usize {
+        self.skipped
     }
 
     pub fn entry(&self, id: usize) -> &Entry {
@@ -130,7 +153,16 @@ impl Directory {
             if !show_hidden && entry.hidden {
                 continue;
             }
-            if entry.matches(&query) {
+            let matches = if self.recursive && !query.is_empty() {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&query)
+            } else {
+                entry.matches(&query)
+            };
+            if matches {
                 rows.push(id);
             }
         }
@@ -149,11 +181,19 @@ impl Directory {
     }
 }
 
-/// A non-recursive, blocking directory reader owned by a background worker.
+/// A blocking directory reader owned by a background worker.
 /// Dropping it closes the OS enumeration handle. No file contents are opened.
 pub struct Scan {
     source: ReadDir,
     directory: Directory,
+    walk: Option<Traversal>,
+}
+
+struct Traversal {
+    root: PathBuf,
+    relative: PathBuf,
+    pending: Vec<PathBuf>,
+    show_hidden: bool,
 }
 
 impl Scan {
@@ -161,7 +201,63 @@ impl Scan {
         Ok(Self {
             source: fs::read_dir(path)?,
             directory: Directory::default(),
+            walk: None,
         })
+    }
+
+    pub fn recursive(path: &Path, show_hidden: bool) -> io::Result<Self> {
+        let mut scan = Self::open(path)?;
+        scan.directory.recursive = true;
+        scan.walk = Some(Traversal {
+            root: path.to_owned(),
+            relative: PathBuf::new(),
+            pending: Vec::new(),
+            show_hidden,
+        });
+        Ok(scan)
+    }
+
+    fn recursive_page(&mut self, cancelled: &impl Fn() -> bool) -> io::Result<Vec<Entry>> {
+        let walk = self.walk.as_mut().expect("recursive scan");
+        let mut page = Vec::with_capacity(PAGE_SIZE);
+        while page.len() < PAGE_SIZE {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if let Some(record) = self.source.next() {
+                let Ok(mut entry) = record.and_then(Entry::read) else {
+                    self.directory.skipped += 1;
+                    continue;
+                };
+                if entry.hidden && !walk.show_hidden {
+                    continue;
+                }
+                let relative = walk.relative.join(entry.name());
+                if entry.kind == EntryKind::Folder {
+                    walk.pending.push(relative.clone());
+                }
+                entry.name = relative.into_os_string();
+                page.push(entry);
+                continue;
+            }
+            let Some(relative) = walk.pending.pop() else {
+                break;
+            };
+            let path = walk.root.join(&relative);
+            // Recheck when dequeued. The folder could have become a junction
+            // or an online-only placeholder since enumeration.
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && !folio_platform::is_redirect(&meta)
+                && !folio_platform::is_placeholder(&path, &meta)
+                && let Ok(next) = fs::read_dir(&path)
+            {
+                walk.relative = relative;
+                self.source = next;
+            } else {
+                self.directory.skipped += 1;
+            }
+        }
+        Ok(page)
     }
 
     /// Read one page initially, then double the published count. This bounds
@@ -171,17 +267,24 @@ impl Scan {
         if self.directory.is_complete() {
             return Ok(self.directory.clone());
         }
-        let pages_to_read = self.directory.pages.len().max(1);
+        let pages_to_read = if self.walk.is_some() {
+            self.directory.pages.len().clamp(1, 16)
+        } else {
+            self.directory.pages.len().max(1)
+        };
         for _ in 0..pages_to_read {
             if cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let page = self
-                .source
-                .by_ref()
-                .take(PAGE_SIZE)
-                .map(|entry| Entry::read(entry?))
-                .collect::<io::Result<Vec<_>>>()?;
+            let page = if self.walk.is_some() {
+                self.recursive_page(&cancelled)?
+            } else {
+                self.source
+                    .by_ref()
+                    .take(PAGE_SIZE)
+                    .map(|entry| Entry::read(entry?))
+                    .collect::<io::Result<Vec<_>>>()?
+            };
             let at_end = page.len() < PAGE_SIZE;
             if !page.is_empty() {
                 self.directory.len += page.len();
@@ -196,5 +299,23 @@ impl Scan {
             }
         }
         Ok(self.directory.clone())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn matching_never_replaces_invalid_bytes_in_the_native_name() {
+        let bytes = b"bad-\xff".to_vec();
+        let entry = Entry {
+            name: OsString::from_vec(bytes.clone()),
+            kind: EntryKind::File,
+            hidden: false,
+        };
+        assert!(entry.matches("bad-"));
+        assert_eq!(entry.name().as_encoded_bytes(), bytes);
     }
 }

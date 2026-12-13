@@ -1895,9 +1895,11 @@ dependencies = [
  "gpui-kit",
  "image",
  "notify",
+ "serde_json",
  "sysinfo",
  "tempfile",
  "time",
+ "url",
 ]
 
 [[package]]
