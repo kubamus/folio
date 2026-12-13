@@ -28,9 +28,16 @@ pub(super) fn run(
         .tempdir_in(root)?;
     let directory = fixture.path().canonicalize()?;
     let desktop = matches!(scenario, "desktop" | "concurrent.io");
+    let phase2_core = matches!(
+        scenario,
+        "archive.browse" | "archive.extract" | "workflow.bulk"
+    );
     let app = if desktop {
         prepare_browser(&directory, entries)?;
         Some(build_browser()?)
+    } else if phase2_core {
+        prepare_phase2(&directory, entries)?;
+        None
     } else {
         prepare_transfers(&directory, entries)?;
         None
@@ -38,6 +45,8 @@ pub(super) fn run(
     for iteration in 0..warmups + repetitions {
         let samples = if let Some(app) = &app {
             measure_browser(app, &directory, entries, scenario == "concurrent.io")?
+        } else if phase2_core {
+            phase2_workload(&directory, scenario)?
         } else {
             transfers(&directory, scenario, entries)?
         };
@@ -49,6 +58,87 @@ pub(super) fn run(
     }
     fixture.close()?;
     Ok(run)
+}
+
+fn prepare_phase2(root: &Path, entries: usize) -> io::Result<()> {
+    let src = root.join("archive-src");
+    fs::create_dir_all(&src)?;
+    for i in 0..entries {
+        fs::write(src.join(format!("item-{i:04}.txt")), vec![b'a'; 2048])?;
+    }
+    let zip_path = root.join("bundle.zip");
+    folio_core::archive::create_zip(
+        &[src],
+        &zip_path,
+        None,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
+    Ok(())
+}
+
+fn phase2_workload(root: &Path, scenario: &str) -> Result<Samples> {
+    let mut results = Samples::new();
+    let zip_path = root.join("bundle.zip");
+    match scenario {
+        "archive.browse" => {
+            let start = Instant::now();
+            let entries = folio_core::archive::list_entries(
+                &zip_path,
+                None,
+                &folio_core::archive::ArchiveLimits::default(),
+            )?;
+            let _ = folio_core::archive::list_virtual_folder(&entries, "archive-src");
+            results.insert(
+                "archive.browse_ns".into(),
+                vec![start.elapsed().as_nanos() as u64],
+            );
+        }
+        "archive.extract" => {
+            let out = root.join("extracted");
+            let start = Instant::now();
+            folio_core::archive::extract_all(
+                &zip_path,
+                &out,
+                None,
+                &folio_core::archive::ArchiveLimits::default(),
+                &std::sync::atomic::AtomicBool::new(false),
+            )?;
+            results.insert(
+                "archive.extract_ns".into(),
+                vec![start.elapsed().as_nanos() as u64],
+            );
+            fs::remove_dir_all(&out)?;
+        }
+        "workflow.bulk" => {
+            let bulk_dir = root.join("bulk-run");
+            fs::create_dir_all(&bulk_dir)?;
+            let mut items = Vec::new();
+            for i in 0..64 {
+                let p = bulk_dir.join(format!("doc_{i:03}.txt"));
+                fs::write(&p, b"sample")?;
+                items.push((p, false));
+            }
+            let rule = folio_core::bulk_rename::BulkRenameRule {
+                find: "doc_".into(),
+                replace: "report_".into(),
+                preserve_extension: true,
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let plan = folio_core::bulk_rename::preview(&items, &rule);
+            let progress = Progress::default();
+            folio_core::bulk_rename::apply(&plan, &progress)?;
+            let size_prog = folio_core::size::FolderSizeProgress::default();
+            let _ = folio_core::size::calculate_folder_size(&bulk_dir, &size_prog)?;
+            results.insert(
+                "workflow.bulk_ns".into(),
+                vec![start.elapsed().as_nanos() as u64],
+            );
+            fs::remove_dir_all(&bulk_dir)?;
+        }
+        _ => {}
+    }
+    Ok(results)
 }
 
 fn prepare_transfers(root: &Path, entries: usize) -> io::Result<()> {

@@ -1,0 +1,60 @@
+{
+  "workload": {
+    "schema": 1,
+    "fixture_version": 1,
+    "scenario": "archive.browse",
+    "profile": "release",
+    "cache": "Fixture just created. OS cache state unknown",
+    "entries": 64,
+    "warmups": 3,
+    "os": "macos",
+    "arch": "aarch64",
+    "machine": 17824930153487074653
+  },
+  "commit": "2ffb78ccc6ac65e6f6a8523642831a0d3f85d044",
+  "dirty": true,
+  "first_batch_ns": [],
+  "complete_ns": [],
+  "filter_ns": [],
+  "samples": {
+    "archive.browse_ns": [
+      259250,
+      259375,
+      255708,
+      256334,
+      258334,
+      257125,
+      264000,
+      259542,
+      261708,
+      260166,
+      261416,
+      262000,
+      262042,
+      262167,
+      257250,
+      252500,
+      251208,
+      251750,
+      251250,
+      252708,
+      235958,
+      235625,
+      232292,
+      233625,
+      232167,
+      232083,
+      232417,
+      232292,
+      234250,
+      233250,
+      234708
+    ]
+  },
+  "host": {
+    "cpu": "Apple M4",
+    "logical_processors": "10",
+    "os_version": "MacOS 27.2.1 ",
+    "ram_bytes": "25769803776"
+  }
+}

@@ -11,7 +11,150 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkKind {
+    Symlink,
+    MacAlias,
+    WindowsShortcut,
+}
+
+impl LinkKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Symlink => "Symbolic link",
+            Self::MacAlias => "macOS alias",
+            Self::WindowsShortcut => "Windows shortcut",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkInfo {
+    pub kind: LinkKind,
+    pub target: Option<PathBuf>,
+    pub broken: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileAttributes {
+    pub readonly: bool,
+    pub hidden: bool,
+    pub unix_mode: Option<u32>,
+    pub windows_attributes: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenWithApp {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Inspect whether `path` is a symlink, macOS alias, or Windows shortcut and
+/// resolve its target if available without modifying the filesystem.
+pub fn inspect_link(path: &Path) -> Option<LinkInfo> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.is_symlink() {
+        let target = fs::read_link(path).ok();
+        let broken = fs::metadata(path).is_err();
+        return Some(LinkInfo {
+            kind: LinkKind::Symlink,
+            target,
+            broken,
+        });
+    }
+    inspect_platform_link(path, &meta)
+}
+
+/// Create a symbolic link at `link_path` pointing to `target`.
+pub fn create_symlink(target: &Path, link_path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link_path)
+    }
+    #[cfg(windows)]
+    {
+        let is_dir = fs::metadata(target).is_ok_and(|meta| meta.is_dir());
+        if is_dir {
+            std::os::windows::fs::symlink_dir(target, link_path)
+        } else {
+            std::os::windows::fs::symlink_file(target, link_path)
+        }
+    }
+}
+
+/// Read supported permissions and platform attributes for `path`.
+pub fn read_attributes(path: &Path) -> io::Result<FileAttributes> {
+    let meta = fs::symlink_metadata(path)?;
+    let readonly = meta.permissions().readonly();
+    #[cfg(unix)]
+    let (hidden, unix_mode, windows_attributes) = {
+        use std::os::unix::fs::PermissionsExt;
+        let hidden = path
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
+        (hidden, Some(meta.permissions().mode() & 0o7777), None)
+    };
+    #[cfg(windows)]
+    let (hidden, unix_mode, windows_attributes) = {
+        use std::os::windows::fs::MetadataExt;
+        let attrs = meta.file_attributes();
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        (attrs & FILE_ATTRIBUTE_HIDDEN != 0, None, Some(attrs))
+    };
+    Ok(FileAttributes {
+        readonly,
+        hidden,
+        unix_mode,
+        windows_attributes,
+    })
+}
+
+/// Toggle the read-only permission flag on `path`.
+pub fn set_readonly(path: &Path, readonly: bool) -> io::Result<()> {
+    let mut perms = fs::symlink_metadata(path)?.permissions();
+    perms.set_readonly(readonly);
+    fs::set_permissions(path, perms)
+}
+
+/// Set Unix permission mode bits (e.g. `0o755`) on Unix platforms.
+pub fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::Permissions::from_mode(mode & 0o7777);
+        fs::set_permissions(path, perms)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Unix mode bits are not supported on this platform",
+        ))
+    }
+}
+
+/// Collect extended platform-specific metadata key-value pairs for Properties.
+pub fn extended_metadata(path: &Path) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if let Some(link) = inspect_link(path) {
+        rows.push(("Link type".into(), link.kind.label().into()));
+        if let Some(target) = link.target {
+            let status = if link.broken { " (broken)" } else { "" };
+            rows.push((
+                "Link target".into(),
+                format!("{}{status}", target.display()),
+            ));
+        }
+    }
+    rows.extend(platform_metadata(path));
+    rows
+}
 
 /// Avoid following Windows junctions and hydrating cloud placeholders.
 pub fn is_redirect(metadata: &fs::Metadata) -> bool {

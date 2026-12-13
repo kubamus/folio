@@ -14,7 +14,7 @@ const USAGE: &str = "\
 cargo perf run --suite smoke|full [--output FILE]
 cargo perf run --scenario navigation.large [--entries N] [--output FILE]
 cargo perf run --suite desktop|operations [--warmups N] [--repetitions N] [--output FILE]
-cargo perf run --scenario concurrent.io|transfer.small_files|transfer.large_files [--output FILE]
+cargo perf run --scenario concurrent.io|transfer.small_files|transfer.large_files|archive.browse|archive.extract|workflow.bulk [--output FILE]
 cargo perf compare --baseline FILE --candidate FILE
 
 Smoke uses 10,000 entries. Full uses 100,000. The focused run accepts
@@ -61,7 +61,12 @@ fn execute() -> Result<()> {
                 (
                     None,
                     Some(
-                        name @ ("transfer.small_files" | "transfer.large_files" | "concurrent.io"),
+                        name @ ("transfer.small_files"
+                        | "transfer.large_files"
+                        | "concurrent.io"
+                        | "archive.browse"
+                        | "archive.extract"
+                        | "workflow.bulk"),
                     ),
                 ) => name,
                 _ => "navigation.large",

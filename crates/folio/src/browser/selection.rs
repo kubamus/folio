@@ -152,6 +152,9 @@ impl Browser {
         self.scroll
             .scroll_to_item(row / self.columns, ScrollStrategy::Nearest);
         self.update_preview(cx);
+        if self.options.layout == super::projection::Layout::Columns {
+            self.refresh_column_view(cx);
+        }
         cx.notify();
     }
 

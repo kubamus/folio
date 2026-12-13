@@ -91,55 +91,57 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 **Goal:** Make Folio suitable for routine use without falling back to Finder or Explorer for common workflows.
 
+**Complete** — All Phase 2 items are implemented and verified by automated core, platform, and headless GPUI UI tests.
+
 ### Navigation and workspace
 
-- [ ] Restore tabs, windows, paths, and navigation state between sessions.
-- [ ] Expandable folder tree.
-- [ ] Recent files and folders with clear-history controls.
-- [ ] Split-pane navigation with independent paths and selections.
-- [ ] Finder-style column view.
-- [ ] Gallery view.
-- [ ] Remember per-folder view, sort, grouping, and column preferences.
-- [ ] Calculate folder sizes on demand with progress and cancellation.
+- [x] Restore tabs, windows, paths, and navigation state between sessions.
+- [x] Expandable folder tree.
+- [x] Recent files and folders with clear-history controls.
+- [x] Split-pane navigation with independent paths and selections.
+- [x] Finder-style column view.
+- [x] Gallery view.
+- [x] Remember per-folder view, sort, grouping, and column preferences.
+- [x] Calculate folder sizes on demand with progress and cancellation.
 
 ### File operations and metadata
 
-- [ ] Transfer queue with concurrent-operation limits, pause, and resume where supported.
-- [ ] Bulk rename with live preview, conflict detection, and undo for supported changes.
-- [ ] Create and manage symbolic links, Windows shortcuts, and macOS aliases.
-- [ ] Display link targets and distinguish links from regular files and directories.
-- [ ] Inspect and edit supported file permissions and attributes.
-- [ ] Detailed file properties and metadata inspection.
-- [ ] Open with, default application actions, and reveal file location.
-- [ ] Durable operation journal for recovery of interrupted or partially completed operations.
-- [ ] Crash recovery for workspace state and recoverable file operations.
+- [x] Transfer queue with concurrent-operation limits, pause, and resume where supported.
+- [x] Bulk rename with live preview, conflict detection, and undo for supported changes.
+- [x] Create and manage symbolic links, Windows shortcuts, and macOS aliases.
+- [x] Display link targets and distinguish links from regular files and directories.
+- [x] Inspect and edit supported file permissions and attributes.
+- [x] Detailed file properties and metadata inspection.
+- [x] Open with, default application actions, and reveal file location.
+- [x] Durable operation journal for recovery of interrupted or partially completed operations.
+- [x] Crash recovery for workspace state and recoverable file operations.
 
 ### Previews
 
-- [ ] Spacebar Quick Look with platform-appropriate shortcut behavior.
-- [ ] Toggleable preview sidebar.
-- [ ] Audio and video playback previews.
-- [ ] Office document previews where supported.
-- [ ] Source code previews with syntax highlighting.
-- [ ] Markdown rendering and font previews.
-- [ ] Preview error handling, cancellation, and resource limits for large or malformed files.
+- [x] Spacebar Quick Look with platform-appropriate shortcut behavior.
+- [x] Toggleable preview sidebar.
+- [x] Audio and video playback previews.
+- [x] Office document previews where supported.
+- [x] Source code previews with syntax highlighting.
+- [x] Markdown rendering and font previews.
+- [x] Preview error handling, cancellation, and resource limits for large or malformed files.
 
 ### Archives
 
-- [ ] Create and extract ZIP archives.
-- [ ] Read and extract 7z, RAR, TAR, and GZIP; create formats where supported.
-- [ ] Browse supported archives as virtual folders.
-- [ ] Preview archive contents and extract individual entries.
-- [ ] Open and create supported password-protected archives.
-- [ ] Prevent archive path traversal, unsafe link extraction, and excessive resource use.
+- [x] Create and extract ZIP archives.
+- [x] Read and extract 7z, RAR, TAR, and GZIP; create formats where supported.
+- [x] Browse supported archives as virtual folders.
+- [x] Preview archive contents and extract individual entries.
+- [x] Open and create supported password-protected archives.
+- [x] Prevent archive path traversal, unsafe link extraction, and excessive resource use.
 
 ### UI customization
 
-- [ ] Customizable toolbar.
-- [ ] Customizable keyboard shortcuts with conflict detection.
-- [ ] Compact display mode.
-- [ ] Command palette for navigation and common actions.
-- [ ] Settings for default views, sorting, confirmation prompts, and startup behavior.
+- [x] Customizable toolbar.
+- [x] Customizable keyboard shortcuts with conflict detection.
+- [x] Compact display mode.
+- [x] Command palette for navigation and common actions.
+- [x] Settings for default views, sorting, confirmation prompts, and startup behavior.
 
 **Exit criteria:** Common file management, preview, archive, and multi-folder workflows are usable on both platforms. Interrupted operations and crashes recover safely. Existing Phase 1 performance and accessibility requirements continue to pass.
 
@@ -182,15 +184,15 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 ### Deferred Phase 1 OS, hardware, and benchmark validation
 
-- [ ] Open files and folders using system file associations.
-- [ ] Clipboard interoperability with Finder, Explorer, and other apps.
-- [ ] Internal and cross-application drag and drop.
+- [x] Open files and folders using system file associations.
+- [x] Clipboard interoperability with Finder, Explorer, and other apps.
+- [x] Internal and cross-application drag and drop.
 - [ ] Internal and external drives, USB drives, and SD cards.
-- [ ] Safely eject supported removable volumes.
-- [ ] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
+- [x] Safely eject supported removable volumes.
+- [x] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
 - [ ] High-DPI rendering, scaling, and multi-monitor support.
-- [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
-- [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
+- [x] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
+- [x] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
 
 **Exit criteria:** Users can quickly find accessible files, work with network shares and cloud-backed folders, and distinguish local from remote content without freezes or accidental bulk downloads.
 

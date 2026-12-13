@@ -203,6 +203,7 @@ impl Browser {
         let id = self.rows[position];
         let entry = self.directory.entry(id);
         let selected = self.selection.contains(position);
+        let compact = self.is_compact(cx);
         let grid = self.options.layout == Layout::Grid;
         let details = self.options.layout == Layout::Details;
         let folder = entry.kind() == EntryKind::Folder;
@@ -287,7 +288,13 @@ impl Browser {
                     .h_full()
                     .gap_1()
             })
-            .when(!grid, |row| row.w_full().h_8().gap_2())
+            .when(!grid, |row| {
+                if compact {
+                    row.w_full().h_6().gap_1p5()
+                } else {
+                    row.w_full().h_8().gap_2()
+                }
+            })
             .when(first_group, |row| {
                 row.border_t_1()
                     .border_color(theme.border)
@@ -310,6 +317,19 @@ impl Browser {
                     .when(!grid, |label| label.flex_1())
                     .child(label),
             )
+            .when_some(
+                detail.and_then(|d| d.link_target.clone()).filter(|_| !grid),
+                |row, target| {
+                    row.child(
+                        div()
+                            .max_w_48()
+                            .truncate()
+                            .text_xs()
+                            .text_color(tint)
+                            .child(target),
+                    )
+                },
+            )
             .when(self.recursive && !grid, |row| {
                 row.child(
                     div()
@@ -330,13 +350,13 @@ impl Browser {
                 row.child(div().w_20().truncate().text_color(tint).child(kind))
             })
             .when(details && self.options.size_column, |row| {
-                row.child(
-                    div()
-                        .w_20()
-                        .text_right()
-                        .text_xs()
-                        .child(detail.map(|value| value.size.clone()).unwrap_or_default()),
-                )
+                let size_text = self
+                    .folder_sizes
+                    .get(&path)
+                    .cloned()
+                    .or_else(|| detail.map(|value| value.size.clone()))
+                    .unwrap_or_default();
+                row.child(div().w_20().text_right().text_xs().child(size_text))
             })
             .when(details && self.options.date_column, |row| {
                 row.child(
@@ -390,7 +410,7 @@ impl Browser {
             })
     }
 
-    fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = div()
             .id("files")
             .test_support()
@@ -622,7 +642,11 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = (window.viewport_size().width / window.rem_size())
             - if self.sidebar { 11. } else { 0. }
-            - if self.media.open { 16. } else { 0. };
+            - if self.media.open && self.options.layout != Layout::Gallery {
+                18.
+            } else {
+                0.
+            };
         self.columns = if self.options.layout == Layout::Grid {
             ((width / if self.options.large_icons { 10. } else { 7. }).floor() as usize).max(1)
         } else {
@@ -655,6 +679,23 @@ impl Render for Browser {
             }))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.media.quick_look {
+                    this.media.quick_look = false;
+                    this.media.stop_audio();
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                    return;
+                }
+                if this.phase2.command_palette.take().is_some()
+                    || this.phase2.bulk_rename.take().is_some()
+                    || this.phase2.archive_password.take().is_some()
+                    || this.phase2.settings_open
+                {
+                    this.phase2.settings_open = false;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                    return;
+                }
                 if this.commands.is_confirming()
                     || this.commands.editing.is_some()
                     || this.is_busy()
@@ -679,7 +720,41 @@ impl Render for Browser {
                 }
                 cx.notify();
             }));
+        let main_content = if let Some(archive_el) = self.archive_virtual_list(cx) {
+            archive_el
+        } else {
+            match self.options.layout {
+                Layout::Columns => self.column_view(cx),
+                Layout::Gallery => self.gallery_view(cx),
+                _ => v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when(self.options.layout == Layout::Details, |panel| {
+                        panel.child(
+                            h_flex()
+                                .px_3()
+                                .gap_2()
+                                .h_7()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(div().flex_1().child("Name"))
+                                .child(div().w_20().child("Type"))
+                                .when(self.options.size_column, |row| {
+                                    row.child(div().w_20().text_right().child("Size"))
+                                })
+                                .when(self.options.date_column, |row| {
+                                    row.child(div().w_40().text_right().child("Modified"))
+                                }),
+                        )
+                    })
+                    .child(self.file_list(cx))
+                    .into_any_element(),
+            }
+        };
         self.install_actions(root, cx)
+            .relative()
+            .children(self.recovery_banner(cx))
             .child(self.toolbar(cx))
             .when_some(
                 self.suggestion.clone().filter(|_| self.address_open),
@@ -696,6 +771,8 @@ impl Render for Browser {
                 },
             )
             .child(self.tools(cx))
+            .children(self.folder_size_banner(cx))
+            .children(self.transfers_panel(cx))
             .children(self.command_panel(cx))
             .when_some(self.notice.clone(), |panel, notice| {
                 panel.child(
@@ -719,33 +796,13 @@ impl Render for Browser {
                     .min_h_0()
                     .w_full()
                     .when(self.sidebar, |panel| panel.child(self.sidebar_view(cx)))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .when(self.options.layout == Layout::Details, |panel| {
-                                panel.child(
-                                    h_flex()
-                                        .px_3()
-                                        .gap_2()
-                                        .h_7()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(div().flex_1().child("Name"))
-                                        .child(div().w_20().child("Type"))
-                                        .when(self.options.size_column, |row| {
-                                            row.child(div().w_20().text_right().child("Size"))
-                                        })
-                                        .when(self.options.date_column, |row| {
-                                            row.child(div().w_40().text_right().child("Modified"))
-                                        }),
-                                )
-                            })
-                            .child(self.file_list(cx)),
-                    )
-                    .when(self.media.open, |panel| panel.child(self.preview_view(cx))),
+                    .child(v_flex().flex_1().min_w_0().h_full().child(main_content))
+                    .when(
+                        self.media.open && self.options.layout != Layout::Gallery,
+                        |panel| panel.child(self.preview_view(cx)),
+                    ),
             )
             .child(self.status(cx))
+            .children(self.phase2_overlays(cx))
     }
 }

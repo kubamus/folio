@@ -1,0 +1,131 @@
+{
+  "workload": {
+    "schema": 1,
+    "fixture_version": 1,
+    "scenario": "concurrent.io",
+    "profile": "release",
+    "cache": "Fixture just created. OS cache state unknown",
+    "entries": 1000,
+    "warmups": 0,
+    "os": "macos",
+    "arch": "aarch64",
+    "machine": 17824930153487074653
+  },
+  "commit": "2ffb78ccc6ac65e6f6a8523642831a0d3f85d044",
+  "dirty": true,
+  "first_batch_ns": [],
+  "complete_ns": [],
+  "filter_ns": [],
+  "samples": {
+    "input.selection_ns": [
+      16613833,
+      16660000,
+      16660042,
+      16669834,
+      16695083,
+      16674250,
+      16625875,
+      16705000,
+      16662000,
+      16651125,
+      16670208,
+      16658750,
+      16668375,
+      16669000,
+      16666375,
+      16657500,
+      16656625,
+      16697792,
+      16656959,
+      16638250,
+      16686833,
+      16677584,
+      16664209,
+      16766375,
+      16559167,
+      16679209,
+      16662041,
+      16658209,
+      16656375,
+      16664208,
+      16672542,
+      16678083
+    ],
+    "navigation.first_visit_ns": [
+      33330875
+    ],
+    "navigation.revisit_ns": [
+      33330167
+    ],
+    "preview.open_ns": [
+      116669000
+    ],
+    "resources.idle_bytes": [
+      362451275
+    ],
+    "resources.idle_cpu_ppm": [
+      34
+    ],
+    "resources.peak_sampled_bytes": [
+      362708992
+    ],
+    "startup.launch_to_list_ns": [
+      614872416
+    ],
+    "startup.main_to_list_ns": [
+      218706833
+    ],
+    "thumbnails.load_ns": [
+      33309083
+    ],
+    "view.clear_filter_ns": [
+      33283458
+    ],
+    "view.filter_ns": [
+      33393625
+    ],
+    "view.scroll_ns": [
+      16653083,
+      16668750,
+      16657000,
+      16663500,
+      16664958,
+      16671125,
+      16662208,
+      16668333,
+      16664375,
+      16669500,
+      16668709,
+      16658125,
+      16671875,
+      16671916,
+      16664083,
+      16674291,
+      16667125,
+      16658750,
+      16680167,
+      16674500,
+      16673666,
+      16648292,
+      16668750,
+      16690667,
+      16638500,
+      16694209,
+      16637791,
+      16666375,
+      16660500,
+      16698667,
+      16688458,
+      16672500
+    ],
+    "view.sort_ns": [
+      33342167
+    ]
+  },
+  "host": {
+    "cpu": "Apple M4",
+    "logical_processors": "10",
+    "os_version": "MacOS 27.2.1 ",
+    "ram_bytes": "25769803776"
+  }
+}

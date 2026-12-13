@@ -4,6 +4,8 @@ use super::{
     projection::{Layout, Sort},
     view::tool,
 };
+use crate::app_state::AppState;
+use folio_core::state::ToolbarItem;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -12,6 +14,7 @@ use gpui_kit::{
         h_flex,
         menu::DropdownMenu,
     },
+    prelude::FluentBuilder,
     *,
 };
 
@@ -36,6 +39,21 @@ actions!(
         ListView,
         DetailsView,
         GridView,
+        ColumnView,
+        GalleryView,
+        QuickLook,
+        BulkRename,
+        CompressZip,
+        CompressZipPassword,
+        ExtractArchive,
+        CreateSymlink,
+        CreateNativeLink,
+        CalculateFolderSize,
+        RevealInSystem,
+        OpenCommandPalette,
+        OpenSettings,
+        ToggleTransfers,
+        ToggleCompactMode,
         SortName,
         SortSize,
         SortDate,
@@ -109,6 +127,20 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(if mac { "cmd-1" } else { "ctrl-1" }, ListView, app),
         KeyBinding::new(if mac { "cmd-2" } else { "ctrl-2" }, DetailsView, app),
         KeyBinding::new(if mac { "cmd-3" } else { "ctrl-3" }, GridView, app),
+        KeyBinding::new(if mac { "cmd-4" } else { "ctrl-4" }, ColumnView, app),
+        KeyBinding::new(if mac { "cmd-5" } else { "ctrl-5" }, GalleryView, app),
+        KeyBinding::new("space", QuickLook, list),
+        KeyBinding::new(
+            if mac { "cmd-shift-r" } else { "ctrl-shift-r" },
+            BulkRename,
+            app,
+        ),
+        KeyBinding::new(
+            if mac { "cmd-k" } else { "ctrl-k" },
+            OpenCommandPalette,
+            app,
+        ),
+        KeyBinding::new(if mac { "cmd-," } else { "ctrl-," }, OpenSettings, app),
         KeyBinding::new(
             if mac { "cmd-shift-f" } else { "ctrl-shift-f" },
             Recursive,
@@ -169,9 +201,16 @@ pub(crate) fn set_menus(cx: &mut App) {
             MenuItem::action("List", ListView),
             MenuItem::action("Details", DetailsView),
             MenuItem::action("Grid", GridView),
+            MenuItem::action("Columns", ColumnView),
+            MenuItem::action("Gallery", GalleryView),
             MenuItem::separator(),
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Preview", TogglePreview),
+            MenuItem::action("Quick Look", QuickLook),
+            MenuItem::action("Compact Mode", ToggleCompactMode),
+            MenuItem::separator(),
+            MenuItem::action("Command Palette…", OpenCommandPalette),
+            MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::action("System Theme", ThemeSystem),
             MenuItem::action("Light Theme", ThemeLight),
@@ -182,16 +221,13 @@ pub(crate) fn set_menus(cx: &mut App) {
 
 impl Browser {
     fn layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        self.options.layout = layout;
-        self.media.reset(cx);
-        self.update_preview(cx);
-        self.scroll = UniformListScrollHandle::default();
-        cx.notify();
+        self.set_layout_and_save(layout, cx);
     }
 
     fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
         self.options.descending = self.options.sort == sort && !self.options.descending;
         self.options.sort = sort;
+        self.save_current_folder_prefs(cx);
         self.filter_rows(cx);
     }
 
@@ -246,32 +282,81 @@ impl Browser {
             .on_action(cx.listener(|this, _: &ListView, _, cx| this.layout(Layout::List, cx)))
             .on_action(cx.listener(|this, _: &DetailsView, _, cx| this.layout(Layout::Details, cx)))
             .on_action(cx.listener(|this, _: &GridView, _, cx| this.layout(Layout::Grid, cx)))
+            .on_action(cx.listener(|this, _: &ColumnView, _, cx| this.layout(Layout::Columns, cx)))
+            .on_action(cx.listener(|this, _: &GalleryView, _, cx| this.layout(Layout::Gallery, cx)))
+            .on_action(cx.listener(|this, _: &QuickLook, _, cx| this.toggle_quick_look(cx)))
+            .on_action(cx.listener(|this, _: &BulkRename, w, cx| this.open_bulk_rename(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CompressZip, _, cx| this.compress_selected_to_zip(None, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CompressZipPassword, w, cx| {
+                this.prompt_archive_password(true, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtractArchive, _, cx| this.extract_selected_archive(cx)),
+            )
+            .on_action(cx.listener(|this, _: &CreateSymlink, _, cx| {
+                this.create_link_for_selected(false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CreateNativeLink, _, cx| {
+                this.create_link_for_selected(true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CalculateFolderSize, _, cx| {
+                this.calculate_selected_folder_size(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &RevealInSystem, _, cx| this.reveal_selected_in_system(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenCommandPalette, w, cx| this.open_command_palette(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.phase2.settings_open = !this.phase2.settings_open;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTransfers, _, cx| {
+                this.phase2.transfers_open = !this.phase2.transfers_open;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ToggleCompactMode, _, cx| {
+                AppState::update(cx, |s| {
+                    s.settings.compact_mode = !s.settings.compact_mode;
+                });
+                AppState::save_settings(cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &SortName, _, cx| this.set_sort(Sort::Name, cx)))
             .on_action(cx.listener(|this, _: &SortType, _, cx| this.set_sort(Sort::Type, cx)))
             .on_action(cx.listener(|this, _: &SortSize, _, cx| this.set_sort(Sort::Size, cx)))
             .on_action(cx.listener(|this, _: &SortDate, _, cx| this.set_sort(Sort::Modified, cx)))
             .on_action(cx.listener(|this, _: &ReverseSort, _, cx| {
                 this.options.descending = !this.options.descending;
+                this.save_current_folder_prefs(cx);
                 this.filter_rows(cx);
             }))
             .on_action(cx.listener(|this, _: &GroupType, _, cx| {
                 this.options.grouped = !this.options.grouped;
+                this.save_current_folder_prefs(cx);
                 this.filter_rows(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleExtensions, _, cx| {
                 this.options.extensions = !this.options.extensions;
+                this.save_current_folder_prefs(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SizeColumn, _, cx| {
                 this.options.size_column = !this.options.size_column;
+                this.save_current_folder_prefs(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &DateColumn, _, cx| {
                 this.options.date_column = !this.options.date_column;
+                this.save_current_folder_prefs(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &IconSize, _, cx| {
                 this.options.large_icons = !this.options.large_icons;
+                this.save_current_folder_prefs(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Recursive, w, cx| this.recursive_search(w, cx)))
@@ -333,6 +418,7 @@ impl Browser {
         };
         let preview = self.media.open;
         let sidebar = self.sidebar;
+        let compact = self.is_compact(cx);
         let appearance = crate::appearance(cx);
         let view = Button::new("view-menu")
             .ghost()
@@ -348,6 +434,16 @@ impl Browser {
                         Box::new(DetailsView),
                     )
                     .menu_with_check("Grid", options.layout == Layout::Grid, Box::new(GridView))
+                    .menu_with_check(
+                        "Columns",
+                        options.layout == Layout::Columns,
+                        Box::new(ColumnView),
+                    )
+                    .menu_with_check(
+                        "Gallery",
+                        options.layout == Layout::Gallery,
+                        Box::new(GalleryView),
+                    )
                     .separator()
                     .menu_with_check(
                         "Sort by name",
@@ -382,6 +478,7 @@ impl Browser {
                     .menu_with_check("Large icons", options.large_icons, Box::new(IconSize))
                     .menu_with_check("Sidebar", sidebar, Box::new(ToggleSidebar))
                     .menu_with_check("Preview", preview, Box::new(TogglePreview))
+                    .menu_with_check("Compact mode", compact, Box::new(ToggleCompactMode))
                     .separator()
                     .menu_with_check(
                         "System theme",
@@ -477,10 +574,57 @@ impl Browser {
                                 selected == 1,
                             )
                             .menu_with_enable(
+                                "Reveal in Finder / Explorer",
+                                Box::new(RevealInSystem),
+                                selected <= 1,
+                            )
+                            .menu_with_enable(
                                 "Duplicate",
                                 Box::new(Duplicate),
                                 selected > 0 && !busy,
                             )
+                            .menu_with_enable(
+                                "Bulk rename…",
+                                Box::new(BulkRename),
+                                selected > 0 && !busy,
+                            )
+                            .menu_with_enable(
+                                "Calculate folder size",
+                                Box::new(CalculateFolderSize),
+                                !busy,
+                            )
+                            .separator()
+                            .menu_with_enable(
+                                "Compress to ZIP",
+                                Box::new(CompressZip),
+                                selected > 0 && !busy,
+                            )
+                            .menu_with_enable(
+                                "Compress to encrypted ZIP…",
+                                Box::new(CompressZipPassword),
+                                selected > 0 && !busy,
+                            )
+                            .menu_with_enable(
+                                "Extract archive",
+                                Box::new(ExtractArchive),
+                                selected == 1 && !busy,
+                            )
+                            .separator()
+                            .menu_with_enable(
+                                "Create symbolic link",
+                                Box::new(CreateSymlink),
+                                selected == 1 && !busy,
+                            )
+                            .menu_with_enable(
+                                if cfg!(target_os = "macos") {
+                                    "Create alias"
+                                } else {
+                                    "Create shortcut (.lnk)"
+                                },
+                                Box::new(CreateNativeLink),
+                                selected == 1 && !busy,
+                            )
+                            .separator()
                             .menu_with_enable("Properties", Box::new(ShowProperties), selected == 1)
                             .menu("Select all", Box::new(SelectAllItems))
                             .menu_with_enable(undo_label, Box::new(UndoOperation), undo && !busy)
@@ -494,6 +638,42 @@ impl Browser {
                 ),
             )
             .child(div().flex_1())
+            .when(self.toolbar_shows(ToolbarItem::Transfers, cx), |bar| {
+                bar.child(
+                    Button::new("transfers-btn")
+                        .ghost()
+                        .small()
+                        .selected(self.phase2.transfers_open)
+                        .label("Transfers")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.phase2.transfers_open = !this.phase2.transfers_open;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(self.toolbar_shows(ToolbarItem::CommandPalette, cx), |bar| {
+                bar.child(
+                    Button::new("palette-btn")
+                        .ghost()
+                        .small()
+                        .label("Commands")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_command_palette(window, cx);
+                        })),
+                )
+            })
+            .when(self.toolbar_shows(ToolbarItem::Settings, cx), |bar| {
+                bar.child(
+                    Button::new("settings-btn")
+                        .ghost()
+                        .small()
+                        .label("Settings")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.phase2.settings_open = !this.phase2.settings_open;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 Button::new("recursive")
                     .ghost()

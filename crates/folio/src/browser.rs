@@ -2,16 +2,19 @@ mod commands;
 mod controls;
 mod locations;
 mod media;
+mod phase2;
 #[cfg(feature = "native-benchmark")]
 pub(crate) mod probe;
 mod projection;
 mod selection;
+mod syntax;
 #[cfg(test)]
 mod tests;
 mod view;
 mod watch;
 
 use std::{
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -20,7 +23,8 @@ use std::{
     },
 };
 
-use folio_core::{Directory, EntryKind, History, Scan};
+use crate::app_state::AppState;
+use folio_core::{Directory, EntryKind, History, Scan, state::PaneSession};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
@@ -62,6 +66,9 @@ pub(crate) struct Browser {
     places: locations::Places,
     media: media::Media,
     commands: commands::Commands,
+    archive_view: Option<phase2::ArchiveView>,
+    folder_sizes: HashMap<PathBuf, String>,
+    phase2: phase2::Phase2State,
     recursive: bool,
     sidebar: bool,
     address_open: bool,
@@ -85,6 +92,12 @@ impl Browser {
     }
     pub(crate) fn path(&self) -> &Path {
         self.history.path()
+    }
+    pub(crate) fn pane_session(&self) -> PaneSession {
+        PaneSession {
+            history: self.history.paths().to_vec(),
+            current: self.history.current_index(),
+        }
     }
     pub(crate) fn is_busy(&self) -> bool {
         self.commands.busy()
@@ -111,12 +124,32 @@ impl Browser {
         }
     }
 
+    pub(crate) fn from_session(
+        home: PathBuf,
+        session: PaneSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial = session
+            .active_path()
+            .map(Path::to_owned)
+            .unwrap_or_else(|| home.clone());
+        let mut browser = Self::new(home, initial, window, cx);
+        if let Some(restored) = History::from_parts(session.history, session.current) {
+            browser.history = restored;
+            browser.load(window, cx);
+        }
+        browser
+    }
+
     pub(crate) fn new(
         home: PathBuf,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        AppState::ensure(cx);
+        let initial_options = AppState::folder_preferences_for(&path, cx).into();
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this folder"));
         let subscriptions = vec![
@@ -180,10 +213,13 @@ impl Browser {
             rows: Arc::default(),
             cursor: None,
             selection: Default::default(),
-            options: Default::default(),
+            options: initial_options,
             places: Default::default(),
             media: Default::default(),
             commands: Default::default(),
+            archive_view: None,
+            folder_sizes: phase2::folder_size_cache(),
+            phase2: Default::default(),
             recursive: false,
             sidebar: true,
             address_open: false,
@@ -202,6 +238,7 @@ impl Browser {
         };
         browser.load(window, cx);
         browser.load_places(cx);
+        browser.load_open_with_apps(cx);
         browser
     }
 
@@ -212,16 +249,22 @@ impl Browser {
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commands.dismiss_editor();
+        self.archive_view = None;
         self.notice = None;
         self.address_open = false;
         self.recursive = false;
         self.completion = None;
         self.suggestion = None;
         self.reselect = None;
+        let path = self.history.path().to_owned();
+        self.options = AppState::folder_preferences_for(&path, cx).into();
+        AppState::record_recent(path.clone(), true, cx);
         self.filter
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.reload(cx);
-        let path = self.history.path().to_owned();
+        if self.options.layout == projection::Layout::Columns {
+            self.refresh_column_view(cx);
+        }
         let title = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -410,12 +453,27 @@ impl Browser {
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(archive) = &self.archive_view {
+            if let Some(pos) = self.cursor
+                && let Some(entry) = archive.visible.get(pos).cloned()
+                && entry.is_dir
+            {
+                self.enter_archive_prefix(entry.full_path, cx);
+            }
+            return;
+        }
         let Some(id) = self.selected_id() else { return };
         let entry = self.directory.entry(id);
         let path = self.history.path().join(entry.name());
         match entry.kind() {
             EntryKind::Folder => self.visit(path, window, cx),
-            EntryKind::File | EntryKind::Link => cx.open_with_system(&path),
+            EntryKind::File if folio_core::archive::is_supported_archive(&path) => {
+                self.open_archive(path, None, cx);
+            }
+            EntryKind::File | EntryKind::Link => {
+                AppState::record_recent(path.clone(), false, cx);
+                cx.open_with_system(&path);
+            }
             EntryKind::Other => {}
         }
     }

@@ -193,3 +193,48 @@ Each size and workload uses 5 warm-ups followed by 31 measured trials. Median is
 For another implementation, reuse the fixture directories, match the query and operation semantics, and replace only the subject-specific adapters. Keep the timing endpoints and validation rules identical. A core call, a UI Automation observation and a frame callback measure different events.
 
 To recalculate the tables without launching the app, run `python -B benchmarks/audit/results.py benchmarks/audit/windows-b5bca81.json`. The shipped runner uses different default datasets for the core, desktop and transfer suites. Directly mixing those results would break the same-input comparison. This audit therefore uses a separate driver and the existing native probe.
+
+---
+
+### macOS Apple M4 Baseline (Phase 1 + Phase 2)
+
+| Item | Configuration |
+|---|---|
+| Date | 13 December 2026 |
+| CPU | Apple M4 · 10 logical processors |
+| RAM | 24 GiB |
+| Operating system | macOS 27.2.1 (26B131) · ARM64 |
+| Display | Built-in Liquid Retina Display · 2560 × 1664 Retina |
+| Compiler | Rust 1.100.0 (`0ef1bc386`) · `aarch64-apple-darwin` |
+
+Raw JSON outputs: [macos-smoke.json](benchmarks/audit/macos-smoke.json), [macos-operations.json](benchmarks/audit/macos-operations.json), [macos-archive-browse.json](benchmarks/audit/macos-archive-browse.json), [macos-archive-extract.json](benchmarks/audit/macos-archive-extract.json), [macos-workflow-bulk.json](benchmarks/audit/macos-workflow-bulk.json), [macos-desktop.json](benchmarks/audit/macos-desktop.json), [macos-concurrent.json](benchmarks/audit/macos-concurrent.json).
+
+**Core, transfers, archives, and bulk workflows (`cargo perf`, 3 warm-ups, n=31)**
+
+| Scenario / Metric | Median (ms) | P95 (ms) |
+|---|---:|---:|
+| `smoke` (10,000 entries) · First batch (256) | 0.111 | 0.124 |
+| `smoke` (10,000 entries) · Full sorted listing | 3.535 | 4.098 |
+| `smoke` (10,000 entries) · Filter | 0.370 | 0.378 |
+| `operations` · `transfer.large_files` (16 MiB) | 14.946 | 16.567 |
+| `operations` · `transfer.small_files` (64 × 4 KiB) | 311.167 | 338.549 |
+| `archive.browse` (64-entry ZIP) | 0.253 | 0.262 |
+| `archive.extract` (64-entry ZIP) | 3.198 | 3.600 |
+| `workflow.bulk` (64 bulk renames + folder size scan) | 2.945 | 3.738 |
+
+**Native macOS GPUI window (`desktop` and `concurrent.io`, 1,000 entries)**
+
+| Metric | `desktop` | `concurrent.io` | Samples |
+|---|---:|---:|---:|
+| `startup.main_to_list` | 233.150 ms | 218.707 ms | n=1 |
+| `startup.launch_to_list` | 683.482 ms | 614.872 ms | n=1 |
+| `navigation.first_visit` | 33.259 ms | 33.331 ms | n=1 |
+| `navigation.revisit` | 33.367 ms | 33.330 ms | n=1 |
+| `view.filter` | 33.297 ms | 33.394 ms | n=1 |
+| `view.sort` | 33.340 ms | 33.342 ms | n=1 |
+| `view.scroll` (median / p95) | 16.666 / 16.696 ms | 16.669 / 16.694 ms | n=32 |
+| `input.selection` (median / p95) | 16.666 / 16.701 ms | 16.664 / 16.705 ms | n=32 |
+| `thumbnails.load` | 33.337 ms | 33.309 ms | n=1 |
+| `preview.open` (includes 80 ms delay) | 116.688 ms | 116.669 ms | n=1 |
+| `resources.idle_cpu` | 0.009 % | 0.003 % | n=1 |
+| `resources.idle_bytes` | 326.815 MB | 362.451 MB | n=1 |

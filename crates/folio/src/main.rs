@@ -4,6 +4,7 @@
     windows_subsystem = "windows"
 )]
 
+mod app_state;
 mod browser;
 mod workspace;
 
@@ -78,6 +79,8 @@ fn main() {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        cx.activate(true);
         apply_appearance(Appearance::System, None, cx);
         browser::bind_keys(cx);
         workspace::bind_keys(cx);
@@ -98,16 +101,37 @@ fn main() {
                 .map(PathBuf::from)
                 .map(|path| std::path::absolute(&path).unwrap_or(path))
                 .collect();
-            (home, paths)
+            let state = app_state::AppState::load_from(app_state::AppState::default_config_dir());
+            (home, paths, state)
         });
         cx.spawn(async move |cx| {
-            let (home, mut paths) = locations.await;
+            let (home, mut paths, state) = locations.await;
+            let restore_windows = if paths.is_empty()
+                && state.settings.startup_behavior
+                    == folio_core::state::StartupBehavior::RestoreSession
+            {
+                state
+                    .restored_session
+                    .as_ref()
+                    .map(|s| s.windows.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            cx.update(|cx| app_state::AppState::init(cx, state));
             paths.extend(std::iter::from_fn(|| urls.try_recv().ok()));
-            if paths.is_empty() {
-                paths.push(home.clone());
-            }
-            for path in paths {
-                cx.update(|cx| open_location(home.clone(), path, cx));
+            if !restore_windows.is_empty() && paths.is_empty() {
+                for win in restore_windows {
+                    let home_clone = home.clone();
+                    cx.update(|cx| open_window_from_session(home_clone, win, cx));
+                }
+            } else {
+                if paths.is_empty() {
+                    paths.push(home.clone());
+                }
+                for path in paths {
+                    cx.update(|cx| open_location(home.clone(), path, cx));
+                }
             }
             while let Ok(path) = urls.recv().await {
                 cx.update(|cx| open_location(home.clone(), path, cx));
@@ -172,6 +196,27 @@ fn open_location(home: PathBuf, path: PathBuf, cx: &mut App) {
 
 fn open_browser(home: PathBuf, path: PathBuf, cx: &mut App) {
     open_window_at(home, path, None, cx);
+}
+
+fn open_window_from_session(
+    home: PathBuf,
+    session: folio_core::state::WindowSession,
+    cx: &mut App,
+) {
+    let rem = cx.theme().font_size;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(rem * 60., rem * 39.),
+            cx,
+        ))),
+        window_min_size: Some(size(rem * 46., rem * 22.)),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| Workspace::from_session(home, session, window, cx))
+    })
+    .detach_and_log_err(cx);
 }
 
 fn open_window_at(

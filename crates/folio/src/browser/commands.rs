@@ -89,6 +89,13 @@ impl Commands {
             .last()
             .is_some_and(|group| group.iter().all(Undo::is_restore))
     }
+    pub fn record_undo_group(&mut self, group: Vec<Undo>) {
+        self.redo.clear();
+        self.undo.push(group);
+        if self.undo.len() > 32 {
+            self.undo.remove(0);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -398,6 +405,13 @@ impl Browser {
         } else {
             format!("{count} items in “{}”", self.path().display())
         };
+        let skip_confirm = crate::app_state::AppState::get(cx).is_some_and(|s| {
+            if permanent {
+                !s.settings.confirm_permanent_delete
+            } else {
+                !s.settings.confirm_trash
+            }
+        });
         let prepare = cx.background_spawn(async move {
             selection
                 .items()
@@ -409,7 +423,10 @@ impl Browser {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(items) => {
-                        if let Some(prompt) = &mut this.commands.deletion {
+                        if skip_confirm {
+                            this.commands.deletion = None;
+                            this.run(Request::Remove(items), cx);
+                        } else if let Some(prompt) = &mut this.commands.deletion {
                             prompt.items = Some(items);
                         }
                     }
@@ -470,9 +487,36 @@ impl Browser {
     }
 
     fn start(&mut self, request: Request, direction: Direction, cx: &mut Context<Self>) {
-        let progress = Arc::new(Progress::default());
-        let completed = Arc::new(AtomicUsize::new(0));
-        let total = Arc::new(AtomicUsize::new(0));
+        let label = match &request {
+            Request::Single(_) => "File operation",
+            Request::Duplicate(_) => "Duplicate items",
+            Request::Paste(_) => "Paste items",
+            Request::Drop(_, _, true) => "Move items",
+            Request::Drop(_, _, false) => "Copy items",
+            Request::Remove(_) => "Delete items",
+            Request::History(_) => {
+                if direction == Direction::Undo {
+                    "Undo operation"
+                } else {
+                    "Redo operation"
+                }
+            }
+        };
+        let queue_entry = crate::app_state::AppState::get(cx).map(|s| {
+            let queue = s.transfers.clone();
+            let (id, _, progress, completed, total) = queue.enqueue(label, 0);
+            (queue, id, progress, completed, total)
+        });
+        let (queue_handle, queue_id, progress, completed, total) = match queue_entry {
+            Some((q, id, p, c, t)) => (Some(q), id, p, c, t),
+            None => (
+                None,
+                0,
+                Arc::new(Progress::default()),
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicUsize::new(0)),
+            ),
+        };
         let (sender, receiver) = async_channel::bounded(1);
         let work = cx.background_spawn(execute(
             request,
@@ -498,6 +542,16 @@ impl Browser {
                 }
             }
             let report = work.await;
+            if let Some(queue) = queue_handle {
+                let state = if flag.is_cancelled() {
+                    folio_core::queue::TransferState::Cancelled
+                } else if !report.failures.is_empty() {
+                    folio_core::queue::TransferState::Failed
+                } else {
+                    folio_core::queue::TransferState::Completed
+                };
+                queue.finish(queue_id, state, report.failures.first().cloned());
+            }
             let _ = this.update(cx, |this, cx| {
                 this.notice = Some(report.summary(flag.is_cancelled()));
                 let commands = &mut this.commands;
@@ -683,10 +737,30 @@ impl Browser {
             let done = transfer.completed.load(Ordering::Relaxed);
             let total = transfer.total.load(Ordering::Relaxed);
             let amount = bytes(transfer.progress.bytes());
+            let paused = transfer.progress.is_paused();
             return Some(
-                bar.child(format!("Processing {done} of {total} · {amount} copied"))
-                    .child(cancel)
-                    .into_any_element(),
+                bar.child(format!(
+                    "{} {done} of {total} · {amount} copied",
+                    if paused { "Paused" } else { "Processing" }
+                ))
+                .child(
+                    Button::new("pause-resume-command")
+                        .outline()
+                        .small()
+                        .label(if paused { "Resume" } else { "Pause" })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(tx) = &this.commands.transfer {
+                                if tx.progress.is_paused() {
+                                    tx.progress.resume();
+                                } else {
+                                    tx.progress.pause();
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(cancel)
+                .into_any_element(),
             );
         }
         None

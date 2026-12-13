@@ -14,6 +14,22 @@ impl History {
         }
     }
 
+    pub fn from_parts(paths: Vec<PathBuf>, current: usize) -> Option<Self> {
+        if paths.is_empty() {
+            return None;
+        }
+        let current = current.min(paths.len() - 1);
+        Some(Self { paths, current })
+    }
+
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub fn current_index(&self) -> usize {
+        self.current
+    }
+
     pub fn path(&self) -> &Path {
         &self.paths[self.current]
     }

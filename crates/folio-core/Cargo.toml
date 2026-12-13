@@ -5,6 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = "1"
 folio-platform.workspace = true
 renamore = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+sevenz-rust = { version = "0.6", features = ["aes256"] }
+tar = "0.4"
 tempfile.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }

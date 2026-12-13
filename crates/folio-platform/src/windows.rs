@@ -355,3 +355,166 @@ pub fn accent_rgb() -> Option<u32> {
     };
     (result >= 0).then_some(color & 0x00ff_ffff)
 }
+
+pub fn quick_look_thumbnail(path: &Path, _edge: u32) -> io::Result<Vec<u8>> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        return pdf_page(path);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Native Quick Look thumbnail is only available for PDFs on Windows",
+    ))
+}
+
+pub(crate) fn inspect_platform_link(path: &Path, meta: &fs::Metadata) -> Option<super::LinkInfo> {
+    if !meta.is_file()
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+    {
+        return None;
+    }
+    use std::os::windows::process::CommandExt;
+    let system = std::env::var_os("SystemRoot")?;
+    let output = Command::new(
+        PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    )
+    .creation_flags(0x08000000)
+    .env("FOLIO_LNK_PATH", path)
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "(New-Object -ComObject WScript.Shell).CreateShortcut($env:FOLIO_LNK_PATH).TargetPath",
+    ])
+    .output()
+    .ok()?;
+    let target_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let target = (!target_str.is_empty()).then(|| PathBuf::from(target_str));
+    let broken = target.as_ref().is_none_or(|t| !t.exists());
+    Some(super::LinkInfo {
+        kind: super::LinkKind::WindowsShortcut,
+        target,
+        broken,
+    })
+}
+
+/// Create a Windows `.lnk` shortcut at `link_path` pointing to `target`.
+pub fn create_platform_link(target: &Path, link_path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let system = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("Windows directory unavailable"))?;
+    let status = Command::new(
+        PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    )
+    .creation_flags(0x08000000)
+    .env("FOLIO_LNK_TARGET", target)
+    .env("FOLIO_LNK_PATH", link_path)
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FOLIO_LNK_PATH);$s.TargetPath=$env:FOLIO_LNK_TARGET;$s.Save()",
+    ])
+    .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Could not create Windows shortcut"))
+    }
+}
+
+pub fn set_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+    let meta = fs::symlink_metadata(path)?;
+    let mut attrs = meta.file_attributes();
+    if hidden {
+        attrs |= FILE_ATTRIBUTE_HIDDEN;
+    } else {
+        attrs &= !FILE_ATTRIBUTE_HIDDEN;
+    }
+    let wide_path = wide(&extended_path(path)?)?;
+    let ok = unsafe { SetFileAttributesW(wide_path.as_ptr(), attrs) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub(crate) fn platform_metadata(path: &Path) -> Vec<(String, String)> {
+    use std::os::windows::fs::MetadataExt;
+    let mut rows = Vec::new();
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        let attrs = meta.file_attributes();
+        let mut flags = Vec::new();
+        if attrs & 0x1 != 0 {
+            flags.push("Read-only");
+        }
+        if attrs & 0x2 != 0 {
+            flags.push("Hidden");
+        }
+        if attrs & 0x4 != 0 {
+            flags.push("System");
+        }
+        if attrs & 0x20 != 0 {
+            flags.push("Archive");
+        }
+        if attrs & 0x400 != 0 {
+            flags.push("Reparse point");
+        }
+        rows.push((
+            "Windows attributes".into(),
+            if flags.is_empty() {
+                format!("0x{attrs:X}")
+            } else {
+                format!("{} (0x{attrs:X})", flags.join(", "))
+            },
+        ));
+    }
+    rows
+}
+
+pub fn default_application_for(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+pub fn open_default(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    Command::new("cmd")
+        .creation_flags(0x08000000)
+        .args(["/C", "start", ""])
+        .arg(path)
+        .spawn()?;
+    Ok(())
+}
+
+pub fn open_with(path: &Path, app: &Path) -> io::Result<()> {
+    Command::new(app).arg(path).spawn()?;
+    Ok(())
+}
+
+pub fn reveal_in_system(path: &Path) -> io::Result<()> {
+    let mut arg = std::ffi::OsString::from("/select,");
+    arg.push(path);
+    Command::new("explorer.exe").arg(arg).spawn()?;
+    Ok(())
+}
+
+pub fn list_open_with_apps(_path: &Path) -> Vec<super::OpenWithApp> {
+    let mut apps = Vec::new();
+    if let Some(sys) = std::env::var_os("SystemRoot") {
+        let notepad = PathBuf::from(&sys).join("notepad.exe");
+        if notepad.exists() {
+            apps.push(super::OpenWithApp {
+                name: "Notepad".into(),
+                path: notepad,
+            });
+        }
+    }
+    apps
+}

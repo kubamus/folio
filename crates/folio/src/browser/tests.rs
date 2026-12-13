@@ -535,3 +535,198 @@ async fn grid_range_selection_and_missing_file_during_size_sort(cx: &mut TestApp
         assert!(w.try_find_by_label("b.txt").is_none());
     });
 }
+
+#[gpui_kit::test]
+async fn split_pane_and_session_restore_keep_independent_paths(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    let child = dir.path().join("Subfolder");
+    fs::create_dir(&child).unwrap();
+    let root = dir.path().to_owned();
+    let (handle, workspace) = cx
+        .update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+            crate::workspace::bind_keys(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::Point::default(),
+                    size(px(1100.), px(640.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |w, cx| {
+                cx.new(|cx| crate::workspace::Workspace::new(root.clone(), root, w, cx))
+            })
+        })
+        .await
+        .unwrap();
+    frame(cx, handle, |w, cx| w.click("split-pane", cx));
+    frame(cx, handle, |w, cx| {
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    let session = cx.update(|cx| workspace.read(cx).window_session(cx));
+    assert_eq!(session.tabs.len(), 1);
+    assert_eq!(session.tabs[0].primary.active_path(), Some(dir.path()));
+    assert_eq!(
+        session.tabs[0]
+            .secondary
+            .as_ref()
+            .and_then(|s| s.active_path()),
+        Some(child.as_path())
+    );
+
+    // Restore into a fresh workspace and verify both panes survive.
+    let home = dir.path().to_owned();
+    let (_restored_handle, restored) = cx
+        .update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::Point::default(),
+                    size(px(1100.), px(640.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |w, cx| {
+                cx.new(|cx| crate::workspace::Workspace::from_session(home, session, w, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let restored_session = cx.update(|cx| restored.read(cx).window_session(cx));
+    assert_eq!(
+        restored_session.tabs[0]
+            .secondary
+            .as_ref()
+            .and_then(|s| s.active_path()),
+        Some(child.as_path())
+    );
+}
+
+#[gpui_kit::test]
+async fn column_gallery_views_and_per_folder_preferences_persist(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let sub = root.path().join("Photos");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("note.md"), b"# Title").unwrap();
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::controls::ColumnView), cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert_eq!(
+            browser.read(cx).options.layout,
+            super::projection::Layout::Columns
+        );
+    });
+
+    // Navigate into Photos and set Gallery view.
+    frame(cx, window, |w, cx| {
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::controls::GalleryView), cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert_eq!(
+            browser.read(cx).options.layout,
+            super::projection::Layout::Gallery
+        );
+    });
+
+    // Navigate back to root: Columns should be remembered.
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::view::Back), cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert_eq!(
+            browser.read(cx).options.layout,
+            super::projection::Layout::Columns
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn quick_look_command_palette_and_settings_overlays_open_and_dismiss(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("readme.md"), b"# Hello Folio").unwrap();
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.press("down", cx);
+        w.press("space", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).media.quick_look);
+        w.press("escape", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(!browser.read(cx).media.quick_look);
+        w.dispatch_action(Box::new(super::controls::OpenCommandPalette), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).phase2.command_palette.is_some());
+        w.press("escape", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).phase2.command_palette.is_none());
+        w.dispatch_action(Box::new(super::controls::OpenSettings), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).phase2.settings_open);
+        w.press("escape", cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert!(!browser.read(cx).phase2.settings_open);
+    });
+}
+
+#[gpui_kit::test]
+async fn archive_virtual_browsing_and_folder_size_calculation(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let payload = root.path().join("docs");
+    fs::create_dir(&payload).unwrap();
+    fs::write(payload.join("guide.txt"), vec![b'a'; 1500]).unwrap();
+    let zip_path = root.path().join("docs.zip");
+    folio_core::archive::create_zip(
+        std::slice::from_ref(&payload),
+        &zip_path,
+        None,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+
+    let (window, browser) = open(root.path(), cx).await;
+    // Open the ZIP archive as a virtual folder via Enter.
+    frame(cx, window, |w, cx| {
+        w.press("down", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |_, cx| {
+        let archive = browser
+            .read(cx)
+            .archive_view
+            .as_ref()
+            .expect("archive open");
+        assert_eq!(archive.visible.len(), 1);
+        assert_eq!(archive.visible[0].name, "docs");
+    });
+
+    // Exit archive and calculate folder size on `docs`.
+    frame(cx, window, |w, cx| {
+        w.click("archive-exit", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).archive_view.is_none());
+        w.press("down", cx);
+        w.dispatch_action(Box::new(super::controls::CalculateFolderSize), cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert!(browser.read(cx).folder_sizes.contains_key(&payload));
+    });
+}

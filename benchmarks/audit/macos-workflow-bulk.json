@@ -1,0 +1,60 @@
+{
+  "workload": {
+    "schema": 1,
+    "fixture_version": 1,
+    "scenario": "workflow.bulk",
+    "profile": "release",
+    "cache": "Fixture just created. OS cache state unknown",
+    "entries": 64,
+    "warmups": 3,
+    "os": "macos",
+    "arch": "aarch64",
+    "machine": 17824930153487074653
+  },
+  "commit": "2ffb78ccc6ac65e6f6a8523642831a0d3f85d044",
+  "dirty": true,
+  "first_batch_ns": [],
+  "complete_ns": [],
+  "filter_ns": [],
+  "samples": {
+    "workflow.bulk_ns": [
+      3461833,
+      2587542,
+      3182250,
+      2976375,
+      2634958,
+      3948500,
+      2543083,
+      3560959,
+      2837542,
+      2695750,
+      2800584,
+      3094000,
+      2988250,
+      2474125,
+      3732666,
+      2515792,
+      3385375,
+      2846083,
+      2565042,
+      2677875,
+      2828500,
+      3195166,
+      2561542,
+      3689667,
+      2634958,
+      3157416,
+      3041916,
+      2744666,
+      3264667,
+      2945292,
+      3737833
+    ]
+  },
+  "host": {
+    "cpu": "Apple M4",
+    "logical_processors": "10",
+    "os_version": "MacOS 27.2.1 ",
+    "ram_bytes": "25769803776"
+  }
+}

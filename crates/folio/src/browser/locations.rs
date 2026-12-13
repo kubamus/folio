@@ -1,4 +1,5 @@
 use super::{Browser, projection::bytes};
+use crate::app_state::AppState;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -12,6 +13,7 @@ use gpui_kit::{
     *,
 };
 use std::{
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -21,6 +23,8 @@ pub(super) struct Places {
     folders: Vec<(String, PathBuf)>,
     pins: Vec<PathBuf>,
     volumes: Vec<Volume>,
+    expanded_tree: HashSet<PathBuf>,
+    tree_children: HashMap<PathBuf, Vec<PathBuf>>,
     work: Option<Task<()>>,
 }
 
@@ -208,6 +212,89 @@ impl Browser {
                     .child(self.location(location_name(path), path, IconName::Star, cx)),
             );
         }
+
+        // Expandable folder tree rooted at Home
+        sidebar = sidebar.child(
+            div()
+                .mt_3()
+                .px_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Folder tree"),
+        );
+        sidebar = self.render_tree_node(sidebar, &self.home, 0, cx);
+
+        // Recent files and folders with Clear history control
+        if let Some(state) = AppState::get(cx) {
+            let recents = state.recent.items();
+            sidebar = sidebar.child(
+                h_flex()
+                    .mt_3()
+                    .px_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Recent"),
+                    )
+                    .when(!recents.is_empty(), |row| {
+                        row.child(
+                            Button::new("clear-recent")
+                                .ghost()
+                                .xsmall()
+                                .label("Clear")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    AppState::clear_recent(cx);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+            for item in recents.iter().take(8) {
+                let target = item.path.clone();
+                let is_dir = item.is_dir;
+                let name = location_name(&item.path);
+                let tooltip = SharedString::from(item.path.display().to_string());
+                sidebar = sidebar.child(
+                    Button::new(SharedString::from(format!(
+                        "recent-{}",
+                        item.path.display()
+                    )))
+                    .ghost()
+                    .xsmall()
+                    .w_full()
+                    .justify_start()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .w_full()
+                            .child(
+                                Icon::new(if is_dir {
+                                    IconName::Folder
+                                } else {
+                                    IconName::File
+                                })
+                                .xsmall(),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(name)),
+                    )
+                    .tooltip(tooltip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if is_dir {
+                            this.visit(target.clone(), window, cx);
+                        } else if let Some(parent) = target.parent() {
+                            if let Some(file_name) = target.file_name() {
+                                this.reselect = Some(file_name.to_owned());
+                            }
+                            this.visit(parent.to_owned(), window, cx);
+                        }
+                    })),
+                );
+            }
+        }
+
         sidebar = sidebar.child(
             div()
                 .mt_3()
@@ -247,6 +334,116 @@ impl Browser {
             );
         }
         sidebar.overflow_y_scrollbar()
+    }
+
+    fn toggle_tree_node(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.places.expanded_tree.remove(&path) {
+            cx.notify();
+            return;
+        }
+        self.places.expanded_tree.insert(path.clone());
+        let show_hidden = self.show_hidden;
+        let scan_path = path.clone();
+        let work = cx.background_spawn(async move {
+            let Ok(rd) = fs::read_dir(&scan_path) else {
+                return Vec::new();
+            };
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    if !show_hidden && name.as_encoded_bytes().starts_with(b".") {
+                        return None;
+                    }
+                    entry
+                        .file_type()
+                        .ok()
+                        .filter(|t| t.is_dir())
+                        .map(|_| entry.path())
+                })
+                .collect();
+            dirs.sort();
+            dirs.truncate(64);
+            dirs
+        });
+        cx.spawn(async move |this, cx| {
+            let children = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.places.tree_children.insert(path, children);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_tree_node(
+        &self,
+        mut sidebar: Stateful<Div>,
+        path: &Path,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let expanded = self.places.expanded_tree.contains(path);
+        let toggle_path = path.to_owned();
+        let visit_path = path.to_owned();
+        let label = location_name(path);
+        let id = SharedString::from(format!("tree-{depth}-{}", path.display()));
+        let toggle_id = SharedString::from(format!("tree-toggle-{depth}-{}", path.display()));
+        let indent = rems((depth as f32) * 0.75);
+        sidebar = sidebar.child(
+            h_flex()
+                .pl(indent)
+                .w_full()
+                .items_center()
+                .gap_0p5()
+                .child(
+                    Button::new(toggle_id)
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        }))
+                        .accessibility_label(if expanded {
+                            "Collapse folder"
+                        } else {
+                            "Expand folder"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_tree_node(toggle_path.clone(), cx);
+                        })),
+                )
+                .child(
+                    Button::new(id)
+                        .ghost()
+                        .xsmall()
+                        .flex_1()
+                        .min_w_0()
+                        .justify_start()
+                        .selected(self.path() == path)
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .w_full()
+                                .child(Icon::new(IconName::Folder).xsmall())
+                                .child(div().flex_1().min_w_0().truncate().child(label)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.visit(visit_path.clone(), window, cx);
+                        })),
+                ),
+        );
+        if expanded
+            && depth < 4
+            && let Some(children) = self.places.tree_children.get(path)
+        {
+            for child in children {
+                sidebar = self.render_tree_node(sidebar, child, depth + 1, cx);
+            }
+        }
+        sidebar
     }
 
     fn eject(&mut self, mount: PathBuf, cx: &mut Context<Self>) {

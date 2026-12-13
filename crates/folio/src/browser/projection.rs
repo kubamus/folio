@@ -1,4 +1,7 @@
-use folio_core::{Directory, Entry, EntryKind};
+use folio_core::{
+    Directory, Entry, EntryKind,
+    state::{FolderPreferences, LayoutMode, SortField},
+};
 use std::{
     fs, io,
     path::Path,
@@ -6,12 +9,14 @@ use std::{
 };
 use time::{Date, Month, OffsetDateTime};
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Layout {
     #[default]
     List,
     Details,
     Grid,
+    Columns,
+    Gallery,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +38,58 @@ pub(super) struct ViewOptions {
     pub size_column: bool,
     pub date_column: bool,
     pub large_icons: bool,
+}
+
+impl From<FolderPreferences> for ViewOptions {
+    fn from(prefs: FolderPreferences) -> Self {
+        Self {
+            layout: match prefs.layout {
+                LayoutMode::List => Layout::List,
+                LayoutMode::Details => Layout::Details,
+                LayoutMode::Grid => Layout::Grid,
+                LayoutMode::Columns => Layout::Columns,
+                LayoutMode::Gallery => Layout::Gallery,
+            },
+            sort: match prefs.sort {
+                SortField::Name => Sort::Name,
+                SortField::Type => Sort::Type,
+                SortField::Size => Sort::Size,
+                SortField::Modified => Sort::Modified,
+            },
+            descending: prefs.descending,
+            grouped: prefs.grouped,
+            extensions: prefs.extensions,
+            size_column: prefs.size_column,
+            date_column: prefs.date_column,
+            large_icons: prefs.large_icons,
+        }
+    }
+}
+
+impl From<ViewOptions> for FolderPreferences {
+    fn from(opts: ViewOptions) -> Self {
+        Self {
+            layout: match opts.layout {
+                Layout::List => LayoutMode::List,
+                Layout::Details => LayoutMode::Details,
+                Layout::Grid => LayoutMode::Grid,
+                Layout::Columns => LayoutMode::Columns,
+                Layout::Gallery => LayoutMode::Gallery,
+            },
+            sort: match opts.sort {
+                Sort::Name => SortField::Name,
+                Sort::Type => SortField::Type,
+                Sort::Size => SortField::Size,
+                Sort::Modified => SortField::Modified,
+            },
+            descending: opts.descending,
+            grouped: opts.grouped,
+            extensions: opts.extensions,
+            size_column: opts.size_column,
+            date_column: opts.date_column,
+            large_icons: opts.large_icons,
+        }
+    }
 }
 
 impl Default for ViewOptions {

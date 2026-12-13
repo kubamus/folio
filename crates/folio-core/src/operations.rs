@@ -6,7 +6,10 @@ use std::{
     ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -25,18 +28,48 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 #[derive(Default)]
 pub struct Progress {
     cancelled: AtomicBool,
+    paused: Mutex<bool>,
+    pause_signal: Condvar,
     bytes: AtomicU64,
 }
 
 impl Progress {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        if let Ok(mut paused) = self.paused.lock() {
+            *paused = false;
+            self.pause_signal.notify_all();
+        }
+    }
+    pub fn pause(&self) {
+        if let Ok(mut paused) = self.paused.lock() {
+            *paused = true;
+        }
+    }
+    pub fn resume(&self) {
+        if let Ok(mut paused) = self.paused.lock() {
+            *paused = false;
+            self.pause_signal.notify_all();
+        }
+    }
+    pub fn is_paused(&self) -> bool {
+        self.paused.lock().is_ok_and(|paused| *paused)
     }
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
     pub fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
+    }
+    pub fn wait_if_paused(&self) -> io::Result<()> {
+        let mut paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        while *paused && !self.is_cancelled() {
+            paused = self
+                .pause_signal
+                .wait(paused)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        self.check()
     }
     fn check(&self) -> io::Result<()> {
         if self.is_cancelled() {
@@ -137,6 +170,14 @@ pub struct Undo {
 }
 
 impl Undo {
+    pub(crate) fn from_operation(action: Operation) -> Option<Self> {
+        let stamp = Stamp::read(&action.source()).ok()?;
+        Some(Self {
+            action,
+            stamp: Some(stamp),
+        })
+    }
+
     pub fn path(&self) -> PathBuf {
         self.action.source()
     }
@@ -300,7 +341,7 @@ impl Operation {
     }
 
     pub fn run(&self, policy: Conflict, progress: &Progress) -> io::Result<Option<Outcome>> {
-        progress.check()?;
+        progress.wait_if_paused()?;
         let source = self.source();
         check_path(&source)?;
         let mut destination = self.destination();
