@@ -51,10 +51,15 @@ actions!(
         CompletePath,
         ExtendUp,
         ExtendDown,
+        ExtendLeft,
+        ExtendRight,
         MoveLeft,
         MoveRight,
         ExtendFirst,
         ExtendLast,
+        ThemeSystem,
+        ThemeLight,
+        ThemeDark,
     ]
 );
 
@@ -111,12 +116,17 @@ pub(super) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("shift-up", ExtendUp, list),
         KeyBinding::new("shift-down", ExtendDown, list),
+        KeyBinding::new("shift-left", ExtendLeft, list),
+        KeyBinding::new("shift-right", ExtendRight, list),
         KeyBinding::new("shift-home", ExtendFirst, list),
         KeyBinding::new("shift-end", ExtendLast, list),
         KeyBinding::new("left", MoveLeft, list),
         KeyBinding::new("right", MoveRight, list),
         KeyBinding::new("tab", CompletePath, Some("FolioAddress")),
     ]);
+    if !mac {
+        cx.bind_keys([KeyBinding::new("ctrl-shift-z", RedoOperation, list)]);
+    }
 }
 
 pub(crate) fn set_menus(cx: &mut App) {
@@ -162,6 +172,10 @@ pub(crate) fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Preview", TogglePreview),
+            MenuItem::separator(),
+            MenuItem::action("System Theme", ThemeSystem),
+            MenuItem::action("Light Theme", ThemeLight),
+            MenuItem::action("Dark Theme", ThemeDark),
         ]),
     ]);
 }
@@ -283,6 +297,8 @@ impl Browser {
                     this.step(this.columns as isize, true, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &ExtendLeft, _, cx| this.step(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendRight, _, cx| this.step(1, true, cx)))
             .on_action(
                 cx.listener(|this, _: &ExtendFirst, _, cx| this.select_with(0, true, false, cx)),
             )
@@ -291,6 +307,15 @@ impl Browser {
             }))
             .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.step(-1, false, cx)))
             .on_action(cx.listener(|this, _: &MoveRight, _, cx| this.step(1, false, cx)))
+            .on_action(cx.listener(|_, _: &ThemeSystem, window, cx| {
+                crate::apply_appearance(crate::Appearance::System, Some(window), cx);
+            }))
+            .on_action(cx.listener(|_, _: &ThemeLight, window, cx| {
+                crate::apply_appearance(crate::Appearance::Light, Some(window), cx);
+            }))
+            .on_action(cx.listener(|_, _: &ThemeDark, window, cx| {
+                crate::apply_appearance(crate::Appearance::Dark, Some(window), cx);
+            }))
     }
 
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -308,6 +333,7 @@ impl Browser {
         };
         let preview = self.media.open;
         let sidebar = self.sidebar;
+        let appearance = crate::appearance(cx);
         let view = Button::new("view-menu")
             .ghost()
             .small()
@@ -356,6 +382,22 @@ impl Browser {
                     .menu_with_check("Large icons", options.large_icons, Box::new(IconSize))
                     .menu_with_check("Sidebar", sidebar, Box::new(ToggleSidebar))
                     .menu_with_check("Preview", preview, Box::new(TogglePreview))
+                    .separator()
+                    .menu_with_check(
+                        "System theme",
+                        appearance == crate::Appearance::System,
+                        Box::new(ThemeSystem),
+                    )
+                    .menu_with_check(
+                        "Light theme",
+                        appearance == crate::Appearance::Light,
+                        Box::new(ThemeLight),
+                    )
+                    .menu_with_check(
+                        "Dark theme",
+                        appearance == crate::Appearance::Dark,
+                        Box::new(ThemeDark),
+                    )
             });
         h_flex()
             .flex_shrink_0()

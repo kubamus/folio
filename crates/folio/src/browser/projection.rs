@@ -181,9 +181,17 @@ pub(super) fn project(
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let entry = directory.entry(id);
-            let metadata = fs::symlink_metadata(root.join(entry.name()))?;
-            let size = metadata.len();
-            let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+            let metadata = match fs::symlink_metadata(root.join(entry.name())) {
+                Ok(metadata) => Some(metadata),
+                Err(_) if metadata_filter => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => None,
+            };
+            let size = metadata.as_ref().map_or(0, fs::Metadata::len);
+            let modified = metadata
+                .as_ref()
+                .and_then(|meta| meta.modified().ok())
+                .unwrap_or(UNIX_EPOCH);
             if query.min.is_some_and(|min| size < min)
                 || query.max.is_some_and(|max| size > max)
                 || query.after.is_some_and(|after| modified < after)

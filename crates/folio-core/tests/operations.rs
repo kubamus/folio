@@ -300,3 +300,48 @@ fn copy_and_rename_beyond_legacy_windows_path_limit() {
     assert_eq!(fs::read(from).unwrap(), b"record");
     assert!(!to.exists());
 }
+
+#[test]
+fn copy_folder_preserves_modified_time() {
+    let root = tempdir().unwrap();
+    let from = root.path().join("source-dir");
+    let to = root.path().join("copied-dir");
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("child.txt"), b"data").unwrap();
+    let expected = fs::metadata(&from).unwrap().modified().unwrap();
+    Operation::Copy {
+        from: from.clone(),
+        to: to.clone(),
+    }
+    .run(Conflict::Ask, &Progress::default())
+    .unwrap();
+    assert_eq!(fs::metadata(&to).unwrap().modified().unwrap(), expected);
+}
+
+#[cfg(windows)]
+#[test]
+fn offline_cloud_placeholder_is_detected_and_not_copied() {
+    let root = tempdir().unwrap();
+    let placeholder = root.path().join("cloud.bin");
+    fs::write(&placeholder, b"placeholder").unwrap();
+    assert!(
+        std::process::Command::new("attrib.exe")
+            .arg("+O")
+            .arg(&placeholder)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let meta = fs::symlink_metadata(&placeholder).unwrap();
+    assert!(folio_platform::is_placeholder(&placeholder, &meta));
+    let target = root.path().join("copied.bin");
+    assert!(
+        Operation::Copy {
+            from: placeholder.clone(),
+            to: target.clone(),
+        }
+        .run(Conflict::Ask, &Progress::default())
+        .is_err()
+    );
+    assert!(!target.exists());
+}

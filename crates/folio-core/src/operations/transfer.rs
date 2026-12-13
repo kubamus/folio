@@ -8,6 +8,17 @@ pub(super) fn run(
     replace: Option<Stamp>,
     progress: &Progress,
 ) -> io::Result<Outcome> {
+    run_transfer(source, target, moving, replace, progress, true)
+}
+
+fn run_transfer(
+    source: &Path,
+    target: PathBuf,
+    moving: bool,
+    replace: Option<Stamp>,
+    progress: &Progress,
+    allow_fast_rename: bool,
+) -> io::Result<Outcome> {
     let parent = target
         .parent()
         .ok_or_else(|| invalid("No destination folder"))?;
@@ -17,7 +28,7 @@ pub(super) fn run(
     }
 
     // Same-volume moves keep the filesystem's identity, streams and metadata.
-    if moving && replace.is_none() {
+    if moving && replace.is_none() && allow_fast_rename {
         match rename_exclusive(source, &target) {
             Ok(()) => return Ok(Outcome::created(target, Some(source.to_owned()))),
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
@@ -139,4 +150,29 @@ fn copy_tree(
         paths.push((source.to_owned(), stamp));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn cross_volume_move_publishes_copy_and_keeps_source_if_cancelled_before_retire() {
+        let dir = tempdir().unwrap();
+        let from = dir.path().join("source.txt");
+        let to = dir.path().join("moved.txt");
+        fs::write(&from, b"important payload").unwrap();
+
+        let cancelled = Progress::default();
+        cancelled.cancel();
+        assert_eq!(
+            run_transfer(&from, to.clone(), true, None, &cancelled, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(!to.exists());
+        assert_eq!(fs::read(&from).unwrap(), b"important payload");
+    }
 }

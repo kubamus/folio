@@ -45,7 +45,7 @@ Use the arrows, Home, End, or type the beginning of a name in the list. Shift ex
 
 ## Views, search and previews
 
-**View** controls name, type, size and date ordering, grouping by type, extensions, size and date columns, and icon size. Dates are UTC. Folder sizes are not recursively calculated. Hidden items use the hidden attribute on Windows and leading dots on macOS. Native type icons fall back to bundled icons. Grid thumbnails load on demand for supported images up to 8 MiB.
+**View** controls name, type, size and date ordering, grouping by type, extensions, size and date columns, icon size, and system/light/dark theme selection. Dates are UTC. Folder sizes are not recursively calculated. Hidden items use the hidden attribute on Windows and leading dots on macOS. Native type icons fall back to bundled icons. Grid thumbnails load on demand for supported images up to 8 MiB.
 
 Type a case-insensitive substring in the filter. Select **Subfolders** for a cancellable recursive search. Combine words with any of these filters.
 

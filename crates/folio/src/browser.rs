@@ -22,10 +22,7 @@ use std::{
 
 use folio_core::{Directory, EntryKind, History, Scan};
 use gpui_kit::{
-    component::{
-        Theme,
-        input::{InputEvent, InputState},
-    },
+    component::input::{InputEvent, InputState},
     *,
 };
 
@@ -131,8 +128,9 @@ impl Browser {
                     .detach();
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
-                crate::sync_accent(cx);
+                if crate::appearance(cx) == crate::Appearance::System {
+                    crate::apply_appearance(crate::Appearance::System, Some(window), cx);
+                }
             }),
             cx.subscribe_in(
                 &address,

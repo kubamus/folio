@@ -279,11 +279,17 @@ impl Scan {
             let page = if self.walk.is_some() {
                 self.recursive_page(&cancelled)?
             } else {
-                self.source
-                    .by_ref()
-                    .take(PAGE_SIZE)
-                    .map(|entry| Entry::read(entry?))
-                    .collect::<io::Result<Vec<_>>>()?
+                let mut page = Vec::with_capacity(PAGE_SIZE);
+                while page.len() < PAGE_SIZE {
+                    let Some(record) = self.source.next() else {
+                        break;
+                    };
+                    match record.and_then(Entry::read) {
+                        Ok(entry) => page.push(entry),
+                        Err(_) => self.directory.skipped += 1,
+                    }
+                }
+                page
             };
             let at_end = page.len() < PAGE_SIZE;
             if !page.is_empty() {

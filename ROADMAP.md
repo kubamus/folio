@@ -31,7 +31,7 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Navigation history.
 - [x] Tabs and multiple windows.
 - [ ] Open files and folders using system file associations.
-- [ ] Open paths passed through the command line or OS launch events.
+- [x] Open paths passed through the command line or OS launch events.
 
 ### File views and selection
 
@@ -73,8 +73,8 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Display drive capacity and free space.
 - [ ] Safely eject supported removable volumes.
 - [ ] Native-feeling Windows and macOS window controls, menus, and interaction patterns.
-- [ ] Light and dark themes, system theme following, and system accent colors where appropriate.
-- [ ] Platform-standard shortcuts and full keyboard access to core workflows.
+- [x] Light and dark themes, system theme following, and system accent colors where appropriate.
+- [x] Platform-standard shortcuts and full keyboard access to core workflows.
 - [x] Accessibility foundation: semantic controls, focus management, screen-reader labels, and selection state.
 - [ ] High-DPI rendering, scaling, and multi-monitor support.
 
@@ -85,12 +85,12 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [x] Load expensive metadata and thumbnails on demand with bounded caches.
 - [x] Watch visible directories for external file changes; reconcile missed events.
 - [x] Handle long paths, Unicode, case sensitivity, reserved names, and platform-specific path rules.
-- [ ] Handle permission errors, locked files, missing files, and disconnected drives.
+- [x] Handle permission errors, locked files, missing files, and disconnected drives.
 - [x] Detect symbolic link loops and avoid unintended traversal or deletion through links.
-- [ ] Preserve relevant timestamps, permissions, extended attributes, ACLs, alternate data streams, and other metadata where supported; report limitations.
-- [ ] Make cross-volume moves safe: copy successfully before removing the source.
+- [x] Preserve relevant timestamps, permissions, extended attributes, ACLs, alternate data streams, and other metadata where supported; report limitations.
+- [x] Make cross-volume moves safe: copy successfully before removing the source.
 - [x] Handle interrupted transfers without silently losing source data or overwriting valid destinations.
-- [ ] Recognize cloud placeholders and avoid unintended downloads during listing or metadata collection.
+- [x] Recognize cloud placeholders and avoid unintended downloads during listing or metadata collection.
 - [x] Establish automated tests and cross-platform CI.
 - [ ] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
 - [ ] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.

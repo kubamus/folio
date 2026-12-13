@@ -8,10 +8,14 @@ mod browser;
 mod workspace;
 
 use gpui_kit::{
-    component::{ActiveTheme, Theme},
+    component::{ActiveTheme, Theme, ThemeMode},
     *,
 };
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use workspace::Workspace;
 
@@ -67,17 +71,14 @@ fn main() {
     let (sender, urls) = async_channel::unbounded();
     app.on_open_urls(move |events| {
         for value in events {
-            if let Ok(url) = url::Url::parse(&value)
-                && let Ok(path) = url.to_file_path()
-            {
+            if let Some(path) = parse_file_url(&value) {
                 let _ = sender.try_send(path);
             }
         }
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        Theme::sync_system_appearance(None, cx);
-        sync_accent(cx);
+        apply_appearance(Appearance::System, None, cx);
         browser::bind_keys(cx);
         workspace::bind_keys(cx);
         browser::set_menus(cx);
@@ -116,27 +117,55 @@ fn main() {
     });
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Global for Appearance {}
+
+pub(crate) fn appearance(cx: &App) -> Appearance {
+    cx.try_global::<Appearance>().copied().unwrap_or_default()
+}
+
+pub(crate) fn apply_appearance(mode: Appearance, window: Option<&mut Window>, cx: &mut App) {
+    cx.set_global(mode);
+    match mode {
+        Appearance::System => Theme::sync_system_appearance(window, cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+    sync_accent(cx);
+}
+
 fn sync_accent(cx: &mut App) {
     if let Some(color) = folio_platform::accent_rgb() {
         Theme::update(cx, |theme| theme.colors.ring = rgb(color).into());
     }
 }
 
+fn parse_file_url(value: &str) -> Option<PathBuf> {
+    url::Url::parse(value).ok()?.to_file_path().ok()
+}
+
+fn resolve_launch_target(path: PathBuf, home: &Path) -> (PathBuf, Option<OsString>) {
+    if std::fs::symlink_metadata(&path).is_ok_and(|info| info.is_file()) {
+        let folder = path.parent().unwrap_or(home).to_owned();
+        (folder, path.file_name().map(ToOwned::to_owned))
+    } else {
+        (path, None)
+    }
+}
+
 fn open_location(home: PathBuf, path: PathBuf, cx: &mut App) {
-    let work = cx.background_spawn(async move {
-        let is_file = std::fs::symlink_metadata(&path).is_ok_and(|info| info.is_file());
-        (path, is_file)
-    });
+    let fallback = home.clone();
+    let work = cx.background_spawn(async move { resolve_launch_target(path, &fallback) });
     cx.spawn(async move |cx| {
-        let (path, is_file) = work.await;
-        cx.update(|cx| {
-            if is_file {
-                let folder = path.parent().unwrap_or(&home).to_owned();
-                open_window_at(home, folder, path.file_name().map(ToOwned::to_owned), cx);
-            } else {
-                open_browser(home, path, cx);
-            }
-        });
+        let (folder, selected) = work.await;
+        cx.update(|cx| open_window_at(home, folder, selected, cx));
     })
     .detach();
 }
@@ -171,4 +200,36 @@ fn open_window_at(
         })
     })
     .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_file_url, resolve_launch_target};
+    use tempfile::tempdir;
+
+    #[test]
+    fn launch_target_reveals_files_and_opens_folders() {
+        let root = tempdir().unwrap();
+        let file = root.path().join("report.txt");
+        std::fs::write(&file, b"ok").unwrap();
+        let (folder, selected) = resolve_launch_target(file, root.path());
+        assert_eq!(folder, root.path());
+        assert_eq!(
+            selected.as_deref(),
+            Some(std::ffi::OsStr::new("report.txt"))
+        );
+
+        let (folder, selected) = resolve_launch_target(root.path().to_owned(), root.path());
+        assert_eq!(folder, root.path());
+        assert!(selected.is_none());
+    }
+
+    #[test]
+    fn file_url_parsing_accepts_local_paths_and_rejects_other_schemes() {
+        let root = tempdir().unwrap();
+        let url = url::Url::from_directory_path(root.path()).unwrap();
+        assert_eq!(parse_file_url(url.as_str()).as_deref(), Some(root.path()));
+        assert!(parse_file_url("https://example.com/folder").is_none());
+        assert!(parse_file_url("not a url").is_none());
+    }
 }

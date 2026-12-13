@@ -484,3 +484,54 @@ async fn type_to_select_and_keep_selected_items_after_sort(cx: &mut TestAppConte
         assert_eq!(w.find_by_label("alpha.csv").selected(), Some(false));
     });
 }
+
+#[gpui_kit::test]
+async fn theme_switching_updates_appearance_and_mode(cx: &mut TestAppContext) {
+    use gpui_kit::component::{ActiveTheme, ThemeMode};
+
+    let root = tempdir().unwrap();
+    let (window, _) = open(root.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::controls::ThemeDark), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert_eq!(crate::appearance(cx), crate::Appearance::Dark);
+        assert_eq!(cx.theme().mode, ThemeMode::Dark);
+        w.dispatch_action(Box::new(super::controls::ThemeLight), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert_eq!(crate::appearance(cx), crate::Appearance::Light);
+        assert_eq!(cx.theme().mode, ThemeMode::Light);
+        w.dispatch_action(Box::new(super::controls::ThemeSystem), cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert_eq!(crate::appearance(cx), crate::Appearance::System);
+    });
+}
+
+#[gpui_kit::test]
+async fn grid_range_selection_and_missing_file_during_size_sort(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"1").unwrap();
+    fs::write(root.path().join("b.txt"), b"22").unwrap();
+    fs::write(root.path().join("c.txt"), b"333").unwrap();
+    let (window, browser) = open(root.path(), cx).await;
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::controls::GridView), cx);
+        w.press("down", cx);
+        w.press("shift-right", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert_eq!(browser.read(cx).selection.count(), 2);
+        // Remove one file after the scan snapshot, then sort by size.
+        // Remaining accessible files must still be listed.
+        fs::remove_file(root.path().join("b.txt")).unwrap();
+        w.dispatch_action(Box::new(super::controls::SortSize), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).filter_error.is_none());
+        assert!(w.find_by_label("a.txt").visible());
+        assert!(w.find_by_label("c.txt").visible());
+        assert!(w.try_find_by_label("b.txt").is_none());
+    });
+}
