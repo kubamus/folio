@@ -1,13 +1,15 @@
 use std::{fs, path::Path};
 
+use folio_core::state::{PaneSession, TabSession, WindowSession};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Role, TestAppContext, Window, WindowBounds,
-    WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Focusable, Role, TestAppContext, Window,
+    WindowBounds, WindowOptions, px, size,
     test::{TestQueryExt, TestWindowExt},
 };
 use tempfile::tempdir;
 
 use super::Browser;
+use crate::app_state::AppState;
 
 async fn open(path: &Path, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Browser>) {
     let path = path.to_path_buf();
@@ -728,5 +730,415 @@ async fn archive_virtual_browsing_and_folder_size_calculation(cx: &mut TestAppCo
     });
     frame(cx, window, |_, cx| {
         assert!(browser.read(cx).folder_sizes.contains_key(&payload));
+    });
+}
+
+/// Opens a window whose browser was restored from `session`, without
+/// activating it, like a tab that is not shown yet.
+async fn open_restored(
+    session: PaneSession,
+    home: &Path,
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<Browser>) {
+    let home = home.to_path_buf();
+    let result = cx
+        .update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(800.), px(480.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| Browser::from_session(home, session, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    result
+}
+
+fn activate(window: AnyWindowHandle, browser: &Entity<Browser>, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        browser.update(cx, |browser, cx| browser.activate(window, cx));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn permanent_delete_always_asks_even_if_an_old_setting_turned_it_off(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let item = root.path().join("keep.txt");
+    fs::write(&item, b"data").unwrap();
+    let (window, _browser) = open(root.path(), cx).await;
+    cx.update(|cx| {
+        AppState::update(cx, |state| {
+            state.settings.confirm_permanent_delete = false;
+            state.settings.confirm_trash = false;
+        });
+    });
+    frame(cx, window, |w, cx| {
+        w.press("down", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-backspace"
+            } else {
+                "shift-delete"
+            },
+            cx,
+        );
+    });
+    frame(cx, window, |w, _| {
+        assert!(w.find("confirm-delete").visible());
+    });
+    assert!(item.exists(), "nothing is deleted before the user confirms");
+}
+
+#[gpui_kit::test]
+async fn trash_without_a_prompt_is_still_verified_and_never_flashes_the_bar(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let item = root.path().join("note.txt");
+    fs::write(&item, b"data").unwrap();
+    let (window, browser) = open(root.path(), cx).await;
+    cx.update(|cx| AppState::update(cx, |state| state.settings.confirm_trash = false));
+    frame(cx, window, |w, cx| w.press("down", cx));
+    // The item disappears before the deletion is prepared, so preparing must
+    // fail. That shows the check ran although the prompt is turned off.
+    fs::remove_file(&item).unwrap();
+    cx.update(|cx| browser.update(cx, |browser, cx| browser.confirm_delete(false, cx)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("confirm-delete").is_none());
+    })
+    .unwrap();
+    assert!(browser.read_with(cx, |browser, _| browser.commands.is_confirming()));
+
+    frame(cx, window, |window, cx| {
+        assert!(window.try_find("confirm-delete").is_none());
+        let notice = browser.read(cx).notice.clone().unwrap_or_default();
+        assert!(
+            notice.contains("Could not verify the selection"),
+            "{notice}"
+        );
+        assert!(!browser.read(cx).commands.is_confirming());
+    });
+}
+
+#[gpui_kit::test]
+async fn a_restored_tab_does_not_scan_or_watch_until_it_is_shown(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("one.txt"), []).unwrap();
+    let (window, browser) =
+        open_restored(PaneSession::single(root.path().to_owned()), root.path(), cx).await;
+    browser.read_with(cx, |browser, _| {
+        assert!(browser.location_unverified);
+        assert!(browser.scan.is_none() && browser.watch.is_none());
+        assert!(browser.directory.is_empty());
+        assert_eq!(browser.path(), root.path());
+    });
+
+    activate(window, &browser, cx);
+    frame(cx, window, |window, cx| {
+        let browser = browser.read(cx);
+        assert!(!browser.location_unverified);
+        assert!(browser.watch.is_some());
+        assert_eq!(window.find("status").label(), Some("1 item"));
+        assert!(browser.notice.is_none());
+    });
+}
+
+#[gpui_kit::test]
+async fn hiding_a_restored_tab_again_keeps_it_unloaded(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, browser) =
+        open_restored(PaneSession::single(root.path().to_owned()), root.path(), cx).await;
+    activate(window, &browser, cx);
+    browser.update(cx, |browser, _| browser.deactivate());
+    cx.run_until_parked();
+    browser.read_with(cx, |browser, _| {
+        assert!(browser.location_unverified, "checked again when shown");
+        assert!(browser.watch.is_none() && browser.scan.is_none());
+        assert!(browser.location_check.is_none());
+    });
+}
+
+#[gpui_kit::test]
+async fn a_vanished_restored_folder_is_replaced_in_place_with_a_notice(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let gone = root.path().join("gone").join("deeper");
+    let session = PaneSession {
+        history: vec![
+            root.path().join("first"),
+            gone.clone(),
+            root.path().join("last"),
+        ],
+        current: 1,
+    };
+    let (window, browser) = open_restored(session, root.path(), cx).await;
+    activate(window, &browser, cx);
+    frame(cx, window, |_, cx| {
+        let browser = browser.read(cx);
+        // The nearest folder that still exists is the root of the fixture.
+        assert_eq!(browser.path(), root.path());
+        assert_eq!(
+            browser.history.paths().len(),
+            3,
+            "Back and Forward are kept"
+        );
+        assert_eq!(browser.history.paths()[0], root.path().join("first"));
+        assert_eq!(browser.history.paths()[2], root.path().join("last"));
+        assert!(browser.history.has_previous() && browser.history.has_next());
+        let notice = browser.notice.as_deref().unwrap();
+        assert!(notice.contains("no longer available"), "{notice}");
+        assert!(notice.contains("deeper"));
+    });
+}
+
+#[gpui_kit::test]
+async fn navigating_before_the_location_check_finishes_cancels_it(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let chosen = root.path().join("chosen");
+    fs::create_dir(&chosen).unwrap();
+    let gone = root.path().join("gone");
+    let (window, browser) = open_restored(PaneSession::single(gone), root.path(), cx).await;
+    activate(window, &browser, cx);
+    assert!(browser.read_with(cx, |browser, _| browser.location_check.is_some()));
+
+    // The user navigates while the check is still running.
+    cx.update_window(window, |_, window, cx| {
+        browser.update(cx, |browser, cx| browser.visit(chosen.clone(), window, cx));
+    })
+    .unwrap();
+    browser.read_with(cx, |browser, _| {
+        assert!(browser.location_check.is_none(), "the check was cancelled");
+        assert!(!browser.location_unverified);
+    });
+    frame(cx, window, |_, cx| {
+        let browser = browser.read(cx);
+        assert_eq!(browser.path(), chosen);
+        assert_eq!(browser.history.paths().len(), 2);
+        assert!(browser.notice.is_none(), "no stale “moved” notice");
+    });
+}
+
+#[gpui_kit::test]
+async fn a_visible_restored_pane_is_loaded_with_its_tab(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let primary = root.path().join("primary");
+    let secondary = root.path().join("secondary");
+    fs::create_dir(&primary).unwrap();
+    fs::create_dir(&secondary).unwrap();
+    fs::write(primary.join("only-in-primary.txt"), []).unwrap();
+    fs::write(secondary.join("only-in-secondary.txt"), []).unwrap();
+    let session = WindowSession {
+        tabs: vec![TabSession {
+            primary: PaneSession::single(primary),
+            secondary: Some(PaneSession::single(secondary)),
+            active_pane: 1,
+        }],
+        active_tab: 0,
+    };
+    let home = root.path().to_owned();
+    let (handle, _workspace) = cx
+        .update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+            crate::workspace::bind_keys(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::Point::default(),
+                    size(px(1100.), px(640.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| crate::workspace::Workspace::from_session(home, session, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    frame(cx, handle, |window, _| {
+        assert!(window.try_find_by_label("only-in-primary.txt").is_some());
+        assert!(window.try_find_by_label("only-in-secondary.txt").is_some());
+    });
+}
+
+#[gpui_kit::test]
+async fn a_late_location_check_does_not_move_focus_to_the_pane_it_restored(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let primary = root.path().join("primary");
+    let secondary = root.path().join("secondary");
+    fs::create_dir(&primary).unwrap();
+    fs::create_dir(&secondary).unwrap();
+    let session = WindowSession {
+        tabs: vec![TabSession {
+            primary: PaneSession::single(primary),
+            secondary: Some(PaneSession::single(secondary)),
+            active_pane: 0,
+        }],
+        active_tab: 0,
+    };
+    let home = root.path().to_owned();
+    let (handle, workspace) = cx
+        .update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+            crate::workspace::bind_keys(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::Point::default(),
+                    size(px(1100.), px(640.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| crate::workspace::Workspace::from_session(home, session, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let panes = workspace.read_with(cx, |workspace, _| workspace.active_tab_panes());
+    let (first_pane, second_pane) = (panes[0].clone(), panes[1].clone());
+    assert!(
+        first_pane.read_with(cx, |pane, _| pane.location_check.is_some()),
+        "the first pane is still being checked"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        assert!(first_pane.read(cx).focus.is_focused(window));
+    })
+    .unwrap();
+
+    // The user moves to the other pane while the first pane's check runs.
+    cx.update_window(handle, |_, window, cx| window.press("f6", cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        assert!(first_pane.read(cx).location_check.is_none(), "check done");
+        assert!(second_pane.read(cx).focus.is_focused(window));
+        assert!(!first_pane.read(cx).focus.is_focused(window));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_late_location_check_does_not_take_focus_from_the_address_field(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, browser) =
+        open_restored(PaneSession::single(root.path().to_owned()), root.path(), cx).await;
+    activate(window, &browser, cx);
+    assert!(browser.read_with(cx, |browser, _| browser.location_check.is_some()));
+
+    // The user starts typing an address while the check is running.
+    cx.update_window(window, |_, window, cx| {
+        let address = browser.read(cx).address.clone();
+        address.update(cx, |input, cx| input.focus(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        let browser = browser.read(cx);
+        assert!(browser.location_check.is_none(), "check done");
+        assert!(browser.address.focus_handle(cx).is_focused(window));
+        assert!(!browser.focus.is_focused(window));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_late_location_check_keeps_an_address_edit_open_with_its_text(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let gone = root.path().join("gone");
+    let (window, browser) = open_restored(PaneSession::single(gone), root.path(), cx).await;
+    activate(window, &browser, cx);
+    assert!(browser.read_with(cx, |browser, _| browser.location_check.is_some()));
+
+    // The user opens the address editor and types while the check is running.
+    cx.update_window(window, |_, window, cx| {
+        // Draws without letting the background check finish.
+        window.render_frame(cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-g"
+            } else {
+                "ctrl-l"
+            },
+            cx,
+        );
+        window.input("typed-draft", cx);
+    })
+    .unwrap();
+    assert!(browser.read_with(cx, |browser, _| browser.location_check.is_some()));
+
+    cx.run_until_parked();
+    browser.read_with(cx, |browser, _| {
+        assert!(browser.location_check.is_none(), "check done");
+        assert_eq!(browser.path(), root.path(), "the folder was still updated");
+    });
+    frame(cx, window, |window, cx| {
+        let browser = browser.read(cx);
+        assert!(window.find("address").visible(), "the editor stays open");
+        assert!(window.try_find("edit-location").is_none());
+        assert_eq!(browser.address.read(cx).value().as_ref(), "typed-draft");
+        assert!(browser.address.focus_handle(cx).is_focused(window));
+    });
+}
+
+#[test]
+fn the_nearest_existing_folder_skips_files_and_missing_folders() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("file.txt");
+    fs::write(&file, []).unwrap();
+    let fallback = Path::new("fallback");
+
+    assert_eq!(
+        super::nearest_existing_folder(root.path(), fallback),
+        root.path()
+    );
+    assert_eq!(
+        super::nearest_existing_folder(&root.path().join("a").join("b"), fallback),
+        root.path()
+    );
+    assert_eq!(
+        super::nearest_existing_folder(&file.join("inside"), fallback),
+        root.path(),
+        "a file is not a folder"
+    );
+    assert_eq!(
+        super::nearest_existing_folder(Path::new("no-such-folder-anywhere/child"), fallback),
+        fallback
+    );
+}
+
+#[gpui_kit::test]
+async fn state_notices_show_in_the_window_until_dismissed(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, _browser) = open(root.path(), cx).await;
+    frame(cx, window, |w, _| {
+        assert!(w.try_find("dismiss-state-notices").is_none())
+    });
+
+    cx.update(|cx| {
+        AppState::report_problem("Settings were damaged and set aside.".into(), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(w.find("dismiss-state-notices").visible());
+        assert_eq!(AppState::get(cx).unwrap().notices.len(), 1);
+        w.click("dismiss-state-notices", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(w.try_find("dismiss-state-notices").is_none());
+        assert!(AppState::get(cx).unwrap().notices.is_empty());
     });
 }

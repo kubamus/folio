@@ -24,7 +24,10 @@ use std::{
 };
 
 use crate::app_state::AppState;
-use folio_core::{Directory, EntryKind, History, Scan, state::PaneSession};
+use folio_core::{
+    Directory, EntryKind, History, Scan,
+    state::{FolderPreferences, PaneSession},
+};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
@@ -80,6 +83,10 @@ pub(crate) struct Browser {
     columns: usize,
     generation: u64,
     reselect: Option<std::ffi::OsString>,
+    /// A tab restored from a saved session starts unverified: its folder is
+    /// checked, and only then loaded, the first time the tab is shown.
+    location_unverified: bool,
+    location_check: Option<Task<()>>,
     error: Option<String>,
     scan: Option<Job>,
     filtering: Option<Job>,
@@ -94,16 +101,15 @@ impl Browser {
         self.history.path()
     }
     pub(crate) fn pane_session(&self) -> PaneSession {
-        PaneSession {
-            history: self.history.paths().to_vec(),
-            current: self.history.current_index(),
-        }
+        PaneSession::capture(self.history.paths(), self.history.current_index())
     }
     pub(crate) fn is_busy(&self) -> bool {
         self.commands.busy()
     }
     pub(crate) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.watch.is_none() {
+        if self.location_unverified {
+            self.verify_restored_location(true, window, cx);
+        } else if self.watch.is_none() {
             self.watch = Some(self.watch_folder(self.path().to_owned(), cx));
             self.load_places(cx);
             if !self.is_busy() && self.commands.editing.is_none() && !self.commands.is_confirming()
@@ -118,38 +124,56 @@ impl Browser {
 
     pub(crate) fn deactivate(&mut self) {
         self.watch = None;
+        // A restored tab that was hidden again before its check finished is
+        // checked again the next time it is shown.
+        self.location_check = None;
         if !self.is_busy() {
             self.scan = None;
             self.filtering = None;
         }
     }
 
+    /// A tab from a saved session. It does no file system work until it is
+    /// first shown: checking the location, scanning, watching and the sidebar
+    /// places are deferred to [`Browser::activate`] (or
+    /// [`Browser::load_if_restored`] for a pane that is visible but not
+    /// focused), so a session with many tabs opens quickly.
     pub(crate) fn from_session(
         home: PathBuf,
         session: PaneSession,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial = session
-            .active_path()
-            .map(Path::to_owned)
-            .unwrap_or_else(|| home.clone());
-        let mut browser = Self::new(home, initial, window, cx);
-        if let Some(restored) = History::from_parts(session.history, session.current) {
-            browser.history = restored;
-            browser.load(window, cx);
-        }
+        let history = History::from_parts(session.history, session.current)
+            .unwrap_or_else(|| History::new(home.clone()));
+        let mut browser = Self::without_listing(home, history, window, cx);
+        browser.location_unverified = true;
         browser
     }
 
+    /// A new tab showing `path`. Starts scanning immediately.
     pub(crate) fn new(
         home: PathBuf,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut browser = Self::without_listing(home, History::new(path), window, cx);
+        browser.load(window, cx);
+        browser.load_places(cx);
+        browser.load_open_with_apps(cx);
+        browser
+    }
+
+    /// Everything except the first scan. Starts from the default view;
+    /// [`Browser::load`] applies the folder's own view.
+    fn without_listing(
+        home: PathBuf,
+        history: History,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         AppState::ensure(cx);
-        let initial_options = AppState::folder_preferences_for(&path, cx).into();
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this folder"));
         let subscriptions = vec![
@@ -199,11 +223,11 @@ impl Browser {
                 },
             ),
         ];
-        let mut browser = Self {
+        Self {
             #[cfg(feature = "native-benchmark")]
             probe: probe::Probe::from_environment(),
             home,
-            history: History::new(path),
+            history,
             address,
             filter,
             show_hidden: false,
@@ -213,7 +237,7 @@ impl Browser {
             rows: Arc::default(),
             cursor: None,
             selection: Default::default(),
-            options: initial_options,
+            options: FolderPreferences::default().into(),
             places: Default::default(),
             media: Default::default(),
             commands: Default::default(),
@@ -231,15 +255,74 @@ impl Browser {
             columns: 1,
             generation: 0,
             reselect: None,
+            location_unverified: false,
+            location_check: None,
             error: None,
             scan: None,
             filtering: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Loads a restored pane that is on screen without being the active one.
+    /// Does nothing for a pane that is already showing a folder. It neither
+    /// takes focus nor changes the window title.
+    pub(crate) fn load_if_restored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location_unverified {
+            self.verify_restored_location(false, window, cx);
+        }
+    }
+
+    /// First display of a restored tab: find the nearest folder that still
+    /// exists (on a background thread, since an offline share can stall),
+    /// then load it. A vanished folder is replaced in the history entry
+    /// itself so Back and Forward keep the rest of the saved trail.
+    ///
+    /// Focus is decided by [`Browser::activate`], before this check finishes,
+    /// and is never claimed here: the user may have moved on to another pane
+    /// or the address field in the meantime. `is_active_pane` only allows the
+    /// window title to follow the folder that ends up shown.
+    fn verify_restored_location(
+        &mut self,
+        is_active_pane: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.location_check.is_some() {
+            return;
+        }
+        let saved_path = self.path().to_owned();
+        let saved_position = self.history.current_index();
+        let home = self.home.clone();
+        let nearest = {
+            let saved_path = saved_path.clone();
+            cx.background_spawn(async move { nearest_existing_folder(&saved_path, &home) })
         };
-        browser.load(window, cx);
-        browser.load_places(cx);
-        browser.load_open_with_apps(cx);
-        browser
+        self.location_check = Some(cx.spawn_in(window, async move |this, cx| {
+            let folder = nearest.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Navigating cancels this check by dropping the task, but the
+                // answer is also compared with what was asked, so a late
+                // result can never replace somewhere the user went on purpose.
+                if this.history.current_index() != saved_position || this.path() != saved_path {
+                    return;
+                }
+                let moved = folder != saved_path;
+                if moved {
+                    this.history.replace_current(folder);
+                }
+                this.show_location(false, window, cx);
+                if is_active_pane && this.focus.contains_focused(window, cx) {
+                    this.set_window_title_to_current_folder(window);
+                }
+                if moved {
+                    this.notice = Some(format!(
+                        "“{}” is no longer available. Showing the closest folder.",
+                        saved_path.display()
+                    ));
+                }
+            });
+        }));
     }
 
     fn visit(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,10 +331,26 @@ impl Browser {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_location(true, window, cx);
+    }
+
+    /// Shows the folder at the current history position. `claim_focus` is
+    /// false when the folder appears on its own, without the user asking for
+    /// it (a restored pane finishing its check): focus stays where it is, and
+    /// an address edit in progress keeps its text and stays open.
+    fn show_location(&mut self, claim_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let keep_address_edit = !claim_focus && self.address_open;
+        // Showing any folder answers the question a pending check of a
+        // restored location was asking, and makes its answer obsolete. A tab
+        // restored without its sidebar places gets them now.
+        self.location_check = None;
+        if std::mem::take(&mut self.location_unverified) {
+            self.load_places(cx);
+            self.load_open_with_apps(cx);
+        }
         self.commands.dismiss_editor();
         self.archive_view = None;
         self.notice = None;
-        self.address_open = false;
         self.recursive = false;
         self.completion = None;
         self.suggestion = None;
@@ -265,17 +364,30 @@ impl Browser {
         if self.options.layout == projection::Layout::Columns {
             self.refresh_column_view(cx);
         }
+        if keep_address_edit {
+            // The typed text is relative to the folder now shown.
+            self.autocomplete(cx);
+        } else {
+            self.address_open = false;
+            self.address.update(cx, |input, cx| {
+                input.set_value(path.display().to_string(), window, cx)
+            });
+        }
+        if claim_focus {
+            self.set_window_title_to_current_folder(window);
+            self.focus.focus(window, cx);
+        }
+        self.watch = Some(self.watch_folder(path, cx));
+        cx.emit(TabChanged);
+    }
+
+    fn set_window_title_to_current_folder(&self, window: &mut Window) {
+        let path = self.history.path();
         let title = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
         window.set_window_title(&format!("{title} — Folio"));
-        self.address.update(cx, |input, cx| {
-            input.set_value(path.display().to_string(), window, cx)
-        });
-        self.focus.focus(window, cx);
-        self.watch = Some(self.watch_folder(path, cx));
-        cx.emit(TabChanged);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -477,4 +589,14 @@ impl Browser {
             EntryKind::Other => {}
         }
     }
+}
+
+/// The closest folder at or above `path` that exists and can be listed, or
+/// `fallback` when none can. A folder that exists but is not readable is no
+/// use as a place to show, so the search continues with its parent. Blocks on
+/// file system calls, so run it on a background thread.
+fn nearest_existing_folder(path: &Path, fallback: &Path) -> PathBuf {
+    path.ancestors()
+        .find(|ancestor| ancestor.is_dir() && std::fs::read_dir(ancestor).is_ok())
+        .map_or_else(|| fallback.to_owned(), Path::to_owned)
 }

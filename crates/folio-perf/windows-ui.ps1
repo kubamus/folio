@@ -32,6 +32,9 @@ $binary = (Resolve-Path "$workspace/target/release/folio.exe").Path
 $start = [Diagnostics.ProcessStartInfo]::new($binary)
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
+# Keep the measured run away from the real user's Folio settings and session.
+$stateFolder = Join-Path ([IO.Path]::GetTempPath()) ("folio-ui-" + [guid]::NewGuid())
+$start.Environment['FOLIO_CONFIG_DIR'] = $stateFolder
 $start.ArgumentList.Add((Resolve-Path "$workspace/crates/folio-core").Path)
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -82,4 +85,5 @@ try {
         if (-not $process.WaitForExit(5000)) { throw 'Folio did not close normally.' }
     }
     $process.Dispose()
+    Remove-Item -Recurse -Force $stateFolder -ErrorAction SilentlyContinue
 }

@@ -3,12 +3,14 @@
 //! journal so a crash mid-write never corrupts prior state.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+
+use crate::store::{self, Document};
 
 const MAX_RETAINED_BATCHES: usize = 32;
 
@@ -83,38 +85,32 @@ impl JournalBatch {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Journal {
     next_id: u64,
     batches: Vec<JournalBatch>,
 }
 
+impl Document for Journal {
+    const FILE_NAME: &'static str = "journal.json";
+    const DESCRIPTION: &'static str = "The operation journal";
+    const VERSION: u32 = 1;
+    /// A batch lists every item of an operation, so this is generous. A larger
+    /// file is set aside rather than discarded.
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+}
+
 impl Journal {
     pub fn file_path(config_dir: &Path) -> PathBuf {
-        config_dir.join("journal.json")
+        config_dir.join(Self::FILE_NAME)
     }
 
     pub fn load(config_dir: &Path) -> io::Result<Self> {
-        let path = Self::file_path(config_dir);
-        match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("Corrupted operation journal: {err}"),
-                )
-            }),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(err),
-        }
+        store::read_document(config_dir)
     }
 
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
-        fs::create_dir_all(config_dir)?;
-        let path = Self::file_path(config_dir);
-        let temp = tempfile::NamedTempFile::new_in(config_dir)?;
-        serde_json::to_writer_pretty(temp.as_file(), self)?;
-        temp.as_file().sync_all()?;
-        temp.persist(&path).map_err(|err| err.error)?;
-        Ok(())
+        store::save_document(config_dir, self)
     }
 
     pub fn begin_batch(&mut self, label: impl Into<String>, items: Vec<JournalItem>) -> u64 {

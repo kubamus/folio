@@ -1351,6 +1351,44 @@ impl Browser {
         )
     }
 
+    /// Problems with the saved state: a damaged or newer file that was set
+    /// aside or left untouched, or a save that keeps failing. Shown in every
+    /// window until dismissed.
+    pub(super) fn state_notices_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notices = AppState::get(cx)?.notices.clone();
+        if notices.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("state-notices")
+                .w_full()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .bg(theme.warning.opacity(0.15))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    v_flex().flex_1().min_w_0().gap_0p5().children(
+                        notices
+                            .into_iter()
+                            .map(|notice| div().text_xs().child(notice)),
+                    ),
+                )
+                .child(
+                    Button::new("dismiss-state-notices")
+                        .outline()
+                        .xsmall()
+                        .label("Dismiss")
+                        .on_click(cx.listener(|_, _, _, cx| AppState::dismiss_notices(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn folder_size_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let job = self.phase2.size_job.as_ref()?;
         let name = job
@@ -2053,18 +2091,11 @@ impl Browser {
                                                 })),
                                         )
                                         .child(
-                                            Checkbox::new("set-confirm-perm")
-                                                .small()
-                                                .label("Confirm before permanent deletion")
-                                                .checked(settings.confirm_permanent_delete)
-                                                .on_change(cx.listener(|_, _, _, cx| {
-                                                    AppState::update(cx, |s| {
-                                                        s.settings.confirm_permanent_delete =
-                                                            !s.settings.confirm_permanent_delete;
-                                                    });
-                                                    AppState::save_settings(cx);
-                                                    cx.notify();
-                                                })),
+                                            div()
+                                                .id("set-permanent-delete-note")
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("Permanent deletion always asks for confirmation."),
                                         )
                                         .child(
                                             h_flex()

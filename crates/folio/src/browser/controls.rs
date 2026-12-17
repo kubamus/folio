@@ -163,11 +163,13 @@ pub(super) fn bind_keys(cx: &mut App) {
 
 pub(crate) fn set_menus(cx: &mut App) {
     use super::view::{Back, Forward, HomeFolder, NewWindow, ParentFolder, Refresh};
-    use crate::workspace::{CloseTab, NewTab};
+    use crate::workspace::{CloseTab, NewTab, Quit};
     cx.set_menus([
         Menu::new("Folio").items([
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("Close Tab", CloseTab),
+            MenuItem::separator(),
+            MenuItem::action("Quit Folio", Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Tab", NewTab),

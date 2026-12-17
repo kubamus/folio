@@ -754,6 +754,7 @@ impl Render for Browser {
         };
         self.install_actions(root, cx)
             .relative()
+            .children(self.state_notices_banner(cx))
             .children(self.recovery_banner(cx))
             .child(self.toolbar(cx))
             .when_some(

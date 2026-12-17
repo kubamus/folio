@@ -41,6 +41,9 @@ struct Deletion {
     _preparation: Task<()>,
     permanent: bool,
     label: String,
+    /// False when the user turned the trash prompt off. The deletion is
+    /// still prepared and guarded, but no confirmation bar flashes up.
+    prompt_visible: bool,
 }
 
 struct Collision {
@@ -405,13 +408,10 @@ impl Browser {
         } else {
             format!("{count} items in “{}”", self.path().display())
         };
-        let skip_confirm = crate::app_state::AppState::get(cx).is_some_and(|s| {
-            if permanent {
-                !s.settings.confirm_permanent_delete
-            } else {
-                !s.settings.confirm_trash
-            }
-        });
+        // Only moving to the trash, which can be undone, may skip the prompt.
+        // Permanent deletion always asks, whatever an old settings file says.
+        let skip_confirm = !permanent
+            && crate::app_state::AppState::get(cx).is_some_and(|s| !s.settings.confirm_trash);
         let prepare = cx.background_spawn(async move {
             selection
                 .items()
@@ -443,6 +443,7 @@ impl Browser {
             _preparation: task,
             permanent,
             label,
+            prompt_visible: !skip_confirm,
         });
         cx.notify();
     }
@@ -610,6 +611,18 @@ impl Browser {
         cx.notify();
     }
 
+    /// Makes this pane busy, as a long copy would, until it is told to stop.
+    #[cfg(test)]
+    pub(crate) fn start_unfinishing_operation_for_test(&mut self, cx: &mut Context<Self>) {
+        self.commands.transfer = Some(Transfer {
+            progress: Arc::default(),
+            completed: Arc::default(),
+            total: Arc::default(),
+            _task: cx.spawn(async |_, _| std::future::pending::<()>().await),
+            _timer: Task::ready(()),
+        });
+    }
+
     pub(super) fn command_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cancel = Button::new("cancel-command")
             .small()
@@ -656,7 +669,12 @@ impl Browser {
                 .into_any_element(),
             );
         }
-        if let Some(deletion) = &self.commands.deletion {
+        if let Some(deletion) = self
+            .commands
+            .deletion
+            .as_ref()
+            .filter(|deletion| deletion.prompt_visible)
+        {
             let (prompt, verb) = if deletion.permanent {
                 (
                     format!(

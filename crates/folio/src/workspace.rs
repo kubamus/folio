@@ -23,6 +23,7 @@ actions!(
         PreviousTab,
         ToggleSplitPane,
         SwitchPane,
+        Quit,
     ]
 );
 
@@ -41,6 +42,28 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("f6", SwitchPane, context),
     ]);
+    // Windows and Linux quit by closing the last window.
+    if mac {
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    }
+}
+
+/// Every open [`Workspace`]. The window root is not the workspace (GPUI Kit
+/// wraps it), so windows cannot be asked for their workspace later.
+#[derive(Default)]
+struct OpenWorkspaces(Vec<WeakEntity<Workspace>>);
+
+impl Global for OpenWorkspaces {}
+
+/// Whether any open window is in the middle of an operation, which refuses
+/// both closing that window and quitting.
+pub(crate) fn any_window_busy(cx: &App) -> bool {
+    cx.try_global::<OpenWorkspaces>().is_some_and(|open| {
+        open.0
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .any(|workspace| !workspace.read(cx).closable(cx))
+    })
 }
 
 struct Tab {
@@ -86,6 +109,8 @@ impl Tab {
 
 pub struct Workspace {
     home: PathBuf,
+    /// Identifies this window in the saved session, which holds every window.
+    window_id: WindowId,
     tabs: Vec<Tab>,
     active: usize,
 }
@@ -100,11 +125,13 @@ impl Workspace {
     pub fn new(home: PathBuf, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut workspace = Self {
             home,
+            window_id: window.window_handle().window_id(),
             tabs: Vec::new(),
             active: 0,
         };
         workspace.insert(path, window, cx);
         workspace.install_close_handler(window, cx);
+        workspace.register_as_open(cx);
         workspace
     }
 
@@ -116,6 +143,7 @@ impl Workspace {
     ) -> Self {
         let mut workspace = Self {
             home: home.clone(),
+            window_id: window.window_handle().window_id(),
             tabs: Vec::new(),
             active: 0,
         };
@@ -125,7 +153,7 @@ impl Workspace {
             let mut subs =
                 vec![
                     cx.subscribe(&primary, |this, _, _: &crate::browser::TabChanged, cx| {
-                        this.persist_session(false, cx);
+                        this.persist_session(cx);
                         cx.notify();
                     }),
                 ];
@@ -133,7 +161,7 @@ impl Workspace {
                 let pane = cx.new(|cx| Browser::from_session(home.clone(), sec, window, cx));
                 subs.push(
                     cx.subscribe(&pane, |this, _, _: &crate::browser::TabChanged, cx| {
-                        this.persist_session(false, cx);
+                        this.persist_session(cx);
                         cx.notify();
                     }),
                 );
@@ -158,21 +186,48 @@ impl Workspace {
             workspace.activate(idx, window, cx);
         }
         workspace.install_close_handler(window, cx);
+        workspace.register_as_open(cx);
         workspace
+    }
+
+    /// Lists this workspace in [`any_window_busy`] until it is released.
+    fn register_as_open(&self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        cx.default_global::<OpenWorkspaces>().0.push(this);
+        let entity_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            cx.default_global::<OpenWorkspaces>()
+                .0
+                .retain(|open| open.entity_id() != entity_id);
+        })
+        .detach();
     }
 
     fn install_close_handler(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            handle.upgrade().is_none_or(|workspace| {
-                let closable = workspace.read(cx).closable(cx);
-                if closable {
-                    let snapshot = workspace.read(cx).window_session(cx);
-                    AppState::save_session(vec![snapshot], true, cx);
-                }
-                closable
-            })
+            // Every change to the window is already in the saved session, which
+            // keeps the last window's state when it closes (see
+            // `handle_window_closed`).
+            handle
+                .upgrade()
+                .is_none_or(|workspace| workspace.read(cx).closable(cx))
         });
+    }
+
+    /// The panes of the active tab, active pane first. For tests.
+    #[cfg(test)]
+    pub(crate) fn active_tab_panes(&self) -> Vec<Entity<Browser>> {
+        let tab = &self.tabs[self.active];
+        let mut panes = vec![tab.active_view().clone()];
+        if let Some(secondary) = &tab.secondary {
+            if tab.active_pane == 0 {
+                panes.push(secondary.clone());
+            } else {
+                panes.push(tab.primary.clone());
+            }
+        }
+        panes
     }
 
     pub fn window_session(&self, cx: &App) -> WindowSession {
@@ -182,19 +237,22 @@ impl Workspace {
         }
     }
 
-    fn persist_session(&self, clean: bool, cx: &mut App) {
+    /// Reports this window's tabs to the shared state, which saves every
+    /// open window together.
+    fn persist_session(&self, cx: &mut App) {
         let snapshot = self.window_session(cx);
-        AppState::save_session(vec![snapshot], clean, cx);
+        AppState::set_window_session(self.window_id, snapshot, cx);
     }
 
-    fn closable(&self, cx: &App) -> bool {
+    /// Whether the window can close now: no tab is in the middle of an operation.
+    pub(crate) fn closable(&self, cx: &App) -> bool {
         self.tabs.iter().all(|tab| !tab.is_busy(cx))
     }
 
     fn insert(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| Browser::new(self.home.clone(), path, window, cx));
         let subscription = cx.subscribe(&view, |this, _, _: &crate::browser::TabChanged, cx| {
-            this.persist_session(false, cx);
+            this.persist_session(cx);
             cx.notify();
         });
         self.tabs.push(Tab {
@@ -203,8 +261,8 @@ impl Workspace {
             active_pane: 0,
             _subscriptions: vec![subscription],
         });
+        // Activating the tab reports the new tab list to the saved session.
         self.activate(self.tabs.len() - 1, window, cx);
-        self.persist_session(false, cx);
     }
 
     fn duplicate_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -229,7 +287,7 @@ impl Workspace {
             let home = self.home.clone();
             let pane = cx.new(|cx| Browser::new(home, path, window, cx));
             let sub = cx.subscribe(&pane, |this, _, _: &crate::browser::TabChanged, cx| {
-                this.persist_session(false, cx);
+                this.persist_session(cx);
                 cx.notify();
             });
             tab.secondary = Some(pane);
@@ -239,7 +297,7 @@ impl Workspace {
                 sec.update(cx, |v, cx| v.activate(window, cx));
             }
         }
-        self.persist_session(false, cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -252,7 +310,7 @@ impl Workspace {
         tab.active_view()
             .clone()
             .update(cx, |view, cx| view.activate(window, cx));
-        self.persist_session(false, cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -271,10 +329,20 @@ impl Workspace {
             previous.deactivate(cx);
         }
         self.active = index;
-        self.tabs[index]
-            .active_view()
-            .clone()
-            .update(cx, |view, cx| view.activate(window, cx));
+        let tab = &self.tabs[index];
+        let active_view = tab.active_view().clone();
+        // The other pane of a split tab is on screen too, so a restored one
+        // must be loaded now. It goes first so the active pane keeps focus.
+        let other_view = if tab.active_pane == 0 {
+            tab.secondary.clone()
+        } else {
+            Some(tab.primary.clone())
+        };
+        if let Some(other_view) = other_view {
+            other_view.update(cx, |view, cx| view.load_if_restored(window, cx));
+        }
+        active_view.update(cx, |view, cx| view.activate(window, cx));
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -283,13 +351,14 @@ impl Workspace {
             return;
         }
         if self.tabs.len() == 1 {
-            self.persist_session(true, cx);
+            // The window's last state stays in the saved session; whether it
+            // is dropped depends on whether other windows remain.
             window.remove_window();
             return;
         }
         self.tabs.remove(self.active);
+        // Activating the next tab reports the shorter tab list.
         self.activate(self.active.min(self.tabs.len() - 1), window, cx);
-        self.persist_session(false, cx);
     }
 }
 
@@ -441,5 +510,228 @@ impl Render for Workspace {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use folio_core::state::SessionState;
+    use gpui_kit::{
+        AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TestAppContext, WindowBounds,
+        WindowOptions, px, size, test::TestWindowExt,
+    };
+    use tempfile::tempdir;
+
+    use super::Workspace;
+    use crate::app_state::{AppState, LoadedState};
+
+    async fn open_workspace(
+        path: &Path,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Workspace>) {
+        let path = path.to_owned();
+        let opened = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                super::bind_keys(cx);
+                crate::browser::bind_keys(cx);
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(900.), px(520.)),
+                    ))),
+                    ..Default::default()
+                };
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| Workspace::new(path.clone(), path, window, cx))
+                })
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        opened
+    }
+
+    fn saved_session(folder: &Path) -> SessionState {
+        folio_core::store::read_document(folder).unwrap()
+    }
+
+    fn tab_locations(session: &SessionState) -> Vec<Vec<String>> {
+        session
+            .windows
+            .iter()
+            .map(|window| {
+                window
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        let path = tab.primary.active_path().unwrap();
+                        path.file_name().unwrap().to_string_lossy().into_owned()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    async fn every_open_window_is_saved_and_closing_windows_follows_the_session_rules(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempdir().unwrap();
+        let state_folder = tempdir().unwrap();
+        let (first_dir, second_dir) = (root.path().join("first"), root.path().join("second"));
+        fs::create_dir(&first_dir).unwrap();
+        fs::create_dir(&second_dir).unwrap();
+        let loaded = LoadedState::read(Some(state_folder.path().to_owned()));
+        cx.update(|cx| {
+            AppState::install(loaded, cx);
+            cx.on_window_closed(crate::handle_window_closed).detach();
+        });
+        let (first, _) = open_workspace(&first_dir, cx).await;
+        let (second, _) = open_workspace(&second_dir, cx).await;
+        cx.update(AppState::resume_session_saving);
+
+        // A change in the second window must not drop the first window's tabs.
+        cx.update_window(second, |_, window, cx| {
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-t"
+                } else {
+                    "ctrl-t"
+                },
+                cx,
+            )
+        })
+        .unwrap();
+        cx.update(AppState::flush).await;
+        let session = saved_session(state_folder.path());
+        assert_eq!(
+            tab_locations(&session),
+            [vec!["first"], vec!["second", "second"]]
+        );
+        assert!(!session.clean_shutdown, "the app is still running");
+
+        // Closing a window while another remains forgets only that window.
+        cx.update_window(first, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(AppState::flush).await;
+        let session = saved_session(state_folder.path());
+        assert_eq!(tab_locations(&session), [vec!["second", "second"]]);
+        assert!(!session.clean_shutdown);
+
+        // The last window stays in the session, which now says the app quit.
+        cx.update_window(second, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let session = saved_session(state_folder.path());
+        assert_eq!(tab_locations(&session), [vec!["second", "second"]]);
+        assert!(session.clean_shutdown);
+    }
+
+    #[gpui_kit::test]
+    async fn the_quit_action_saves_every_window_as_a_clean_shutdown(cx: &mut TestAppContext) {
+        let root = tempdir().unwrap();
+        let state_folder = tempdir().unwrap();
+        let loaded = LoadedState::read(Some(state_folder.path().to_owned()));
+        cx.update(|cx| {
+            AppState::install(loaded, cx);
+            cx.on_window_closed(crate::handle_window_closed).detach();
+        });
+        open_workspace(root.path(), cx).await;
+        cx.update(AppState::resume_session_saving);
+        cx.update(AppState::flush).await;
+        assert!(!saved_session(state_folder.path()).clean_shutdown);
+
+        cx.update(|cx| crate::quit_after_saving(record_quit, cx));
+        cx.run_until_parked();
+
+        let session = saved_session(state_folder.path());
+        assert!(session.clean_shutdown);
+        assert_eq!(session.windows.len(), 1);
+    }
+
+    struct QuitCalled;
+    impl Global for QuitCalled {}
+
+    fn record_quit(cx: &mut App) {
+        cx.set_global(QuitCalled);
+    }
+
+    fn quit_was_called(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| cx.has_global::<QuitCalled>())
+    }
+
+    /// Opens a workspace the way the app does, with the Quit action installed.
+    async fn open_with_quit_action(
+        state_folder: &Path,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Workspace>, tempfile::TempDir) {
+        let root = tempdir().unwrap();
+        let loaded = LoadedState::read(Some(state_folder.to_owned()));
+        cx.update(|cx| {
+            AppState::install(loaded, cx);
+            crate::install_quit_action(record_quit, cx);
+        });
+        let (window, workspace) = open_workspace(root.path(), cx).await;
+        cx.update(AppState::resume_session_saving);
+        cx.update(AppState::flush).await;
+        (window, workspace, root)
+    }
+
+    fn dispatch_quit(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(super::Quit), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn quit_is_refused_while_any_window_runs_an_operation(cx: &mut TestAppContext) {
+        let state_folder = tempdir().unwrap();
+        let (window, workspace, _root) = open_with_quit_action(state_folder.path(), cx).await;
+        assert!(
+            window.downcast::<Workspace>().is_none(),
+            "the window root is not the workspace, so windows cannot be asked for it"
+        );
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_tab_panes()[0].clone());
+        pane.update(cx, |pane, cx| pane.start_unfinishing_operation_for_test(cx));
+
+        dispatch_quit(window, cx);
+        cx.update(AppState::flush).await;
+
+        assert!(!quit_was_called(cx), "the app stays open");
+        assert!(!saved_session(state_folder.path()).clean_shutdown);
+    }
+
+    #[gpui_kit::test]
+    async fn quit_after_saving_quits_when_every_window_is_idle(cx: &mut TestAppContext) {
+        let state_folder = tempdir().unwrap();
+        let (window, _workspace, _root) = open_with_quit_action(state_folder.path(), cx).await;
+
+        dispatch_quit(window, cx);
+
+        assert!(quit_was_called(cx));
+        assert!(saved_session(state_folder.path()).clean_shutdown);
+    }
+
+    #[gpui_kit::test]
+    async fn an_operation_that_starts_during_the_save_cancels_the_quit(cx: &mut TestAppContext) {
+        let state_folder = tempdir().unwrap();
+        let (_window, workspace, _root) = open_with_quit_action(state_folder.path(), cx).await;
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_tab_panes()[0].clone());
+
+        // The save is under way (not yet awaited) when the operation starts.
+        cx.update(|cx| crate::quit_after_saving(record_quit, cx));
+        pane.update(cx, |pane, cx| pane.start_unfinishing_operation_for_test(cx));
+        cx.run_until_parked();
+        cx.update(AppState::flush).await;
+
+        assert!(!quit_was_called(cx));
+        assert!(!saved_session(state_folder.path()).clean_shutdown);
     }
 }

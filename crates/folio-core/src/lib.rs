@@ -10,6 +10,7 @@ pub mod operations;
 pub mod queue;
 pub mod size;
 pub mod state;
+pub mod store;
 
 pub use directory::{Directory, Entry, EntryKind, Scan};
 pub use history::History;

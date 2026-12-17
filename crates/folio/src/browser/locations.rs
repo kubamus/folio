@@ -1,5 +1,6 @@
 use super::{Browser, projection::bytes};
 use crate::app_state::AppState;
+use folio_core::store;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -35,41 +36,43 @@ struct Volume {
     removable: bool,
 }
 
-fn pin_file() -> io::Result<PathBuf> {
-    Ok(dirs::config_dir()
-        .ok_or_else(|| io::Error::other("Settings folder unavailable"))?
-        .join("Folio")
-        .join("pins.json"))
-}
+const PIN_FILE: &str = "pins.json";
 
-fn read_pins() -> io::Result<Vec<PathBuf>> {
-    match fs::read(pin_file()?) {
+/// Pins live beside the other state files. Without a state folder (tests,
+/// benchmarks) none are stored.
+fn read_pins(folder: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+    let Some(folder) = folder else {
+        return Ok(Vec::new());
+    };
+    match fs::read(folder.join(PIN_FILE)) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         Err(err) => Err(err),
         Ok(data) => Ok(serde_json::from_slice(&data)?),
     }
 }
 
-fn toggle(path: PathBuf) -> io::Result<Vec<PathBuf>> {
-    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITER
-        .lock()
-        .map_err(|_| io::Error::other("Cannot save pins"))?;
-    let mut pins = read_pins()?;
+fn toggled(mut pins: Vec<PathBuf>, path: PathBuf) -> Vec<PathBuf> {
     if let Some(position) = pins.iter().position(|pin| pin == &path) {
         pins.remove(position);
     } else {
         pins.push(path);
     }
-    let file = pin_file()?;
-    let folder = file
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing settings folder"))?;
-    fs::create_dir_all(folder)?;
-    let temp = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer(temp.as_file(), &pins)?;
-    temp.as_file().sync_all()?;
-    temp.persist(&file).map_err(|error| error.error)?;
+    pins
+}
+
+/// Pins or unpins `path`. With a state folder the stored list is re-read
+/// first, so a pin made by another window is not lost; without one, `shown`
+/// (what this window displays) is the list.
+fn toggle(folder: Option<PathBuf>, shown: Vec<PathBuf>, path: PathBuf) -> io::Result<Vec<PathBuf>> {
+    let Some(folder) = folder else {
+        return Ok(toggled(shown, path));
+    };
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER
+        .lock()
+        .map_err(|_| io::Error::other("Cannot save pins"))?;
+    let pins = toggled(read_pins(Some(&folder))?, path);
+    store::write_atomic(&folder, PIN_FILE, &serde_json::to_vec(&pins)?)?;
     Ok(pins)
 }
 
@@ -83,6 +86,7 @@ fn location_name(path: &Path) -> String {
 impl Browser {
     pub(super) fn load_places(&mut self, cx: &mut Context<Self>) {
         let home = self.home.clone();
+        let state_folder = AppState::folder(cx);
         let work = cx.background_spawn(async move {
             let mut folders = vec![("Home folder".into(), home)];
             for (name, path) in [
@@ -110,7 +114,7 @@ impl Browser {
                     removable: disk.is_removable(),
                 })
                 .collect();
-            (folders, volumes, read_pins())
+            (folders, volumes, read_pins(state_folder.as_deref()))
         });
         self.places.work = Some(cx.spawn(async move |this, cx| {
             let (folders, volumes, pins) = work.await;
@@ -128,7 +132,9 @@ impl Browser {
 
     pub(super) fn pin(&mut self, cx: &mut Context<Self>) {
         let path = self.path().to_owned();
-        let work = cx.background_spawn(async move { toggle(path) });
+        let state_folder = AppState::folder(cx);
+        let shown = self.places.pins.clone();
+        let work = cx.background_spawn(async move { toggle(state_folder, shown, path) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {

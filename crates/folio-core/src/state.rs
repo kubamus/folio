@@ -3,43 +3,26 @@
 //! shortcuts with conflict detection.
 
 use std::{
-    collections::{BTreeMap, HashMap},
-    fs, io,
+    collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 
+use crate::store::{self, Document};
+
+mod folder_prefs;
+mod session;
+
+pub use folder_prefs::{FolderPreferencesStore, MAX_FOLDER_PREFS, PathRules};
+pub use session::{
+    MAX_HISTORY_PER_PANE, MAX_TABS_PER_WINDOW, MAX_WINDOWS, PaneSession, SessionState, TabSession,
+    WindowSession,
+};
+
 const MAX_RECENT_ITEMS: usize = 50;
-const MAX_FOLDER_PREFS: usize = 512;
-
-fn atomic_write_json<T: Serialize>(dir: &Path, filename: &str, value: &T) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let target = dir.join(filename);
-    let temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(temp.as_file(), value)?;
-    temp.as_file().sync_all()?;
-    temp.persist(&target).map_err(|err| err.error)?;
-    Ok(())
-}
-
-fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(
-    dir: &Path,
-    filename: &str,
-) -> io::Result<T> {
-    let target = dir.join(filename);
-    match fs::read(&target) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Invalid {filename}: {err}"),
-            )
-        }),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(err) => Err(err),
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum LayoutMode {
@@ -87,44 +70,6 @@ impl Default for FolderPreferences {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct FolderPreferencesStore {
-    entries: HashMap<String, FolderPreferences>,
-}
-
-impl FolderPreferencesStore {
-    const FILE: &'static str = "folder_prefs.json";
-
-    pub fn load(config_dir: &Path) -> io::Result<Self> {
-        read_json_or_default(config_dir, Self::FILE)
-    }
-
-    pub fn save(&self, config_dir: &Path) -> io::Result<()> {
-        atomic_write_json(config_dir, Self::FILE, self)
-    }
-
-    pub fn get(&self, path: &Path) -> Option<FolderPreferences> {
-        self.entries
-            .get(&path.to_string_lossy().into_owned())
-            .copied()
-    }
-
-    pub fn set(&mut self, path: &Path, prefs: FolderPreferences) {
-        let key = path.to_string_lossy().into_owned();
-        if !self.entries.contains_key(&key)
-            && self.entries.len() >= MAX_FOLDER_PREFS
-            && let Some(first) = self.entries.keys().next().cloned()
-        {
-            self.entries.remove(&first);
-        }
-        self.entries.insert(key, prefs);
-    }
-
-    pub fn remove(&mut self, path: &Path) {
-        self.entries.remove(&path.to_string_lossy().into_owned());
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecentItem {
     pub path: PathBuf,
@@ -137,18 +82,39 @@ pub struct RecentHistory {
     items: Vec<RecentItem>,
 }
 
-impl RecentHistory {
-    const FILE: &'static str = "recent.json";
+impl Document for RecentHistory {
+    const FILE_NAME: &'static str = "recent.json";
+    const DESCRIPTION: &'static str = "Recent items";
+    const VERSION: u32 = 1;
+    const MAX_BYTES: u64 = 1024 * 1024;
+}
 
+impl RecentHistory {
     pub fn load(config_dir: &Path) -> io::Result<Self> {
-        read_json_or_default(config_dir, Self::FILE)
+        store::read_document::<Self>(config_dir).map(Self::normalized)
     }
 
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
-        atomic_write_json(config_dir, Self::FILE, self)
+        store::save_document(config_dir, self)
+    }
+
+    /// Applies the limits to a loaded file, which may have been edited by hand:
+    /// no empty paths, no repeats (the newest entry wins), at most
+    /// `MAX_RECENT_ITEMS` entries.
+    pub fn normalized(mut self) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        self.items
+            .retain(|item| !item.path.as_os_str().is_empty() && seen.insert(item.path.clone()));
+        self.items.truncate(MAX_RECENT_ITEMS);
+        self
     }
 
     pub fn record(&mut self, path: PathBuf, is_dir: bool) {
+        // A path that is not valid UTF-8 cannot be written to the JSON file,
+        // and one such entry would make the whole file unsavable.
+        if path.as_os_str().is_empty() || path.to_str().is_none() {
+            return;
+        }
         self.items.retain(|item| item.path != path);
         let visited_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -170,74 +136,6 @@ impl RecentHistory {
 
     pub fn items(&self) -> &[RecentItem] {
         &self.items
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PaneSession {
-    pub history: Vec<PathBuf>,
-    pub current: usize,
-}
-
-impl PaneSession {
-    pub fn single(path: PathBuf) -> Self {
-        Self {
-            history: vec![path],
-            current: 0,
-        }
-    }
-
-    pub fn active_path(&self) -> Option<&Path> {
-        self.history.get(self.current).map(PathBuf::as_path)
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct TabSession {
-    pub primary: PaneSession,
-    pub secondary: Option<PaneSession>,
-    pub active_pane: usize,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct WindowSession {
-    pub tabs: Vec<TabSession>,
-    pub active_tab: usize,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SessionState {
-    pub clean_shutdown: bool,
-    pub windows: Vec<WindowSession>,
-}
-
-impl SessionState {
-    const FILE: &'static str = "session.json";
-
-    pub fn load(config_dir: &Path) -> io::Result<Self> {
-        let path = config_dir.join(Self::FILE);
-        match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("Invalid session file: {err}"),
-                )
-            }),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self {
-                clean_shutdown: true,
-                windows: Vec::new(),
-            }),
-            Err(err) => Err(err),
-        }
-    }
-
-    pub fn save(&self, config_dir: &Path) -> io::Result<()> {
-        atomic_write_json(config_dir, Self::FILE, self)
-    }
-
-    /// Returns true if a previous session exited uncleanly (crash or kill).
-    pub fn crashed_previously(&self) -> bool {
-        !self.clean_shutdown && !self.windows.is_empty()
     }
 }
 
@@ -308,11 +206,15 @@ pub struct ShortcutConflict {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub default_layout: LayoutMode,
     pub default_sort: SortField,
     pub default_descending: bool,
     pub confirm_trash: bool,
+    /// Ignored: permanent deletion always asks for confirmation. The field is
+    /// still read and written so files from earlier versions keep loading;
+    /// [`Settings::normalized`] resets it to `true`.
     pub confirm_permanent_delete: bool,
     pub startup_behavior: StartupBehavior,
     pub compact_mode: bool,
@@ -369,23 +271,34 @@ pub fn default_shortcuts() -> BTreeMap<String, String> {
         .collect()
 }
 
-impl Settings {
-    const FILE: &'static str = "settings.json";
+impl Document for Settings {
+    const FILE_NAME: &'static str = "settings.json";
+    const DESCRIPTION: &'static str = "Settings";
+    const VERSION: u32 = 1;
+    const MAX_BYTES: u64 = 1024 * 1024;
+}
 
+impl Settings {
     pub fn load(config_dir: &Path) -> io::Result<Self> {
-        let mut settings: Self = read_json_or_default(config_dir, Self::FILE)?;
-        settings.max_concurrent_transfers = settings.max_concurrent_transfers.clamp(1, 8);
-        if settings.toolbar_items.is_empty() {
-            settings.toolbar_items = ToolbarItem::ALL.to_vec();
-        }
-        for (action, key) in default_shortcuts() {
-            settings.shortcuts.entry(action).or_insert(key);
-        }
-        Ok(settings)
+        store::read_document::<Self>(config_dir).map(Self::normalized)
     }
 
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
-        atomic_write_json(config_dir, Self::FILE, self)
+        store::save_document(config_dir, self)
+    }
+
+    /// Brings loaded values back into their valid ranges and fills in
+    /// anything a hand-edited or older file left out.
+    pub fn normalized(mut self) -> Self {
+        self.max_concurrent_transfers = self.max_concurrent_transfers.clamp(1, 8);
+        self.confirm_permanent_delete = true;
+        if self.toolbar_items.is_empty() {
+            self.toolbar_items = ToolbarItem::ALL.to_vec();
+        }
+        for (action, key) in default_shortcuts() {
+            self.shortcuts.entry(action).or_insert(key);
+        }
+        self
     }
 
     pub fn default_folder_preferences(&self) -> FolderPreferences {
@@ -529,5 +442,129 @@ mod tests {
 
         let loaded = FolderPreferencesStore::load(dir.path()).unwrap();
         assert_eq!(loaded.get(Path::new("/work/photos")), Some(prefs));
+    }
+
+    #[test]
+    fn settings_ignore_the_old_permanent_delete_opt_out() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            br#"{"confirm_permanent_delete":false,"confirm_trash":false,"max_concurrent_transfers":99}"#,
+        )
+        .unwrap();
+
+        let loaded = Settings::load(dir.path()).unwrap();
+        assert!(
+            loaded.confirm_permanent_delete,
+            "permanent deletion always asks"
+        );
+        assert!(!loaded.confirm_trash, "other fields are kept");
+        assert_eq!(loaded.max_concurrent_transfers, 8);
+        assert_eq!(loaded.toolbar_items, ToolbarItem::ALL);
+    }
+
+    #[test]
+    fn settings_files_gain_a_version_and_old_files_load() {
+        let dir = tempdir().unwrap();
+        Settings::default().save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(text.contains("\"version\": 1"));
+
+        // Files from before versions existed have no `version` field.
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value.as_object_mut().unwrap().remove("version");
+        std::fs::write(dir.path().join("settings.json"), value.to_string()).unwrap();
+        assert_eq!(Settings::load(dir.path()).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn every_document_protects_a_newer_or_damaged_file() {
+        fn check<T: Document>() {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join(T::FILE_NAME);
+
+            std::fs::write(&path, br#"{"version":99}"#).unwrap();
+            let newer = store::load_document::<T>(dir.path());
+            assert!(
+                !newer.writable && newer.notice.is_some(),
+                "{}",
+                T::FILE_NAME
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), br#"{"version":99}"#);
+
+            std::fs::write(&path, b"{ nope").unwrap();
+            let damaged = store::load_document::<T>(dir.path());
+            assert!(
+                damaged.writable && damaged.notice.is_some(),
+                "{}",
+                T::FILE_NAME
+            );
+            assert!(!path.exists(), "the damaged file was moved aside");
+
+            // Headers this program never writes: a version that is not a
+            // whole number, and a list where an object belongs (serde would
+            // read a list into a struct position by position).
+            for header in [
+                &br#"{"version":"2"}"#[..],
+                br#"{"version":-1}"#,
+                br#"{"version":1.5}"#,
+                br#"{"version":1.0}"#,
+                br#"{"version":null}"#,
+                br#"{"version":[1]}"#,
+                b"[]",
+                b"[1]",
+                b"null",
+                b"7",
+            ] {
+                let name = format!("{} with {}", T::FILE_NAME, String::from_utf8_lossy(header));
+                std::fs::write(&path, header).unwrap();
+                let loaded = store::load_document::<T>(dir.path());
+                assert!(loaded.writable && loaded.notice.is_some(), "{name}");
+                assert!(!path.exists(), "{name} was moved aside");
+            }
+        }
+        check::<Settings>();
+        check::<FolderPreferencesStore>();
+        check::<RecentHistory>();
+        check::<SessionState>();
+        check::<crate::journal::Journal>();
+    }
+
+    #[test]
+    fn recent_history_limits_are_applied_to_loaded_files() {
+        let dir = tempdir().unwrap();
+        let items: Vec<_> = (0..80)
+            .map(|index| {
+                serde_json::json!({"path": format!("/f{}", index % 70), "is_dir": true, "visited_at": index})
+            })
+            .chain([serde_json::json!({"path": "", "is_dir": true, "visited_at": 0})])
+            .collect();
+        std::fs::write(
+            dir.path().join("recent.json"),
+            serde_json::json!({"items": items}).to_string(),
+        )
+        .unwrap();
+
+        let loaded = RecentHistory::load(dir.path()).unwrap();
+        assert_eq!(loaded.items().len(), MAX_RECENT_ITEMS);
+        assert!(
+            loaded
+                .items()
+                .iter()
+                .all(|item| !item.path.as_os_str().is_empty())
+        );
+        let mut paths: Vec<_> = loaded.items().iter().map(|item| &item.path).collect();
+        paths.dedup();
+        assert_eq!(paths.len(), MAX_RECENT_ITEMS);
+    }
+
+    #[test]
+    fn recording_more_than_the_limit_forgets_the_oldest_items() {
+        let mut recent = RecentHistory::default();
+        for index in 0..MAX_RECENT_ITEMS + 10 {
+            recent.record(PathBuf::from(format!("/f{index}")), true);
+        }
+        assert_eq!(recent.items().len(), MAX_RECENT_ITEMS);
+        assert_eq!(recent.items()[0].path, PathBuf::from("/f59"));
     }
 }

@@ -233,6 +233,9 @@ fn measure_browser(app: &Path, root: &Path, entries: usize, concurrent: bool) ->
     let mut child = Command::new(app)
         .arg(root.join("listing"))
         .env("FOLIO_DESKTOP_BENCH_ENTRIES", entries.to_string())
+        // A private settings folder keeps benchmark runs away from the user's
+        // real Folio settings, recents and session.
+        .env("FOLIO_CONFIG_DIR", root.join("folio-config"))
         .stdout(Stdio::piped())
         .spawn()?;
     let pipe = child.stdout.take().ok_or("Missing benchmark output")?;
