@@ -19,6 +19,8 @@ use gpui_kit::{
 use super::{
     Browser,
     commands::{EditKind, Request},
+    folder_contents::FolderContents,
+    pane_fit::{HeaderFit, PREVIEW_REMS, SIDEBAR_REMS, ToolbarFit, measure_pane_width},
     projection::{Layout, type_name},
     selection::SelectedFiles,
 };
@@ -129,16 +131,23 @@ impl Browser {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        let filter = || {
+            Input::new(&self.filter)
+                .id("filter")
+                .small()
+                .cleanable(true)
+                .prefix(Icon::new(IconName::Search).small())
+                .aria_label("Filter this folder")
+        };
+        let inline_filter = self.header_fit.inline_filter_rems();
+        let navigation = h_flex()
             .w_full()
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
+            .min_h_10()
+            .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap_1()
                     .child(
                         tool("back", "Back", IconName::ArrowLeft)
@@ -184,16 +193,19 @@ impl Browser {
                     },
                 )),
             )
-            .child(
-                div().w_48().child(
-                    Input::new(&self.filter)
-                        .id("filter")
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small())
-                        .aria_label("Filter this folder"),
-                ),
-            )
+            .when_some(inline_filter, |bar, width| {
+                bar.child(div().w(rems(width)).flex_shrink_0().child(filter()))
+            });
+        // A narrow pane gives the filter a row of its own, so that the trail
+        // keeps its room and the filter stays reachable.
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .px_3()
+            .child(navigation)
+            .when(inline_filter.is_none(), |bar| {
+                bar.child(div().w_full().pb_2().child(filter()))
+            })
     }
 
     fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,7 +214,12 @@ impl Browser {
         cx.notify();
     }
 
-    fn row(&self, position: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        position: usize,
+        keyboard_focus: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let id = self.rows[position];
         let entry = self.directory.entry(id);
         let selected = self.selection.contains(position);
@@ -221,12 +238,13 @@ impl Browser {
         let cloud_indicator = self.cloud_indicator(id, &name, cx);
         let kind = type_name(entry);
         let theme = cx.theme();
-        let hover = theme.muted;
-        let tint = if selected {
-            theme.primary_foreground
-        } else {
-            theme.muted_foreground
-        };
+        let hover = theme.background.blend(theme.foreground.opacity(0.06));
+        // Finder's alternating rows are fainter than the hover fill.
+        let stripe = theme.background.blend(theme.foreground.opacity(0.03));
+        // Only a selected row needs the selection colors, which take some
+        // arithmetic, and most rows are not selected.
+        let selection = selected.then(|| crate::selection_colors(cx));
+        let tint = selection.map_or(theme.muted_foreground, |(_, text)| text);
         let edge = if grid {
             if self.options.large_icons {
                 rems(5.)
@@ -299,6 +317,11 @@ impl Browser {
                     row.w_full().h_8().gap_2()
                 }
             })
+            .rounded_md()
+            .when(
+                cfg!(target_os = "macos") && !grid && position % 2 == 1,
+                |row| row.bg(stripe),
+            )
             .when(first_group, |row| {
                 row.border_t_1()
                     .border_color(theme.border)
@@ -309,10 +332,22 @@ impl Browser {
             .when(self.cursor == Some(position), |row| {
                 row.aria_active_descendant()
             })
-            .when(selected, |row| {
-                row.bg(theme.primary).text_color(theme.primary_foreground)
-            })
+            .when_some(selection, |row, (fill, text)| row.bg(fill).text_color(text))
             .when(!selected, |row| row.hover(move |row| row.bg(hover)))
+            // A pill at the row's leading edge marks keyboard focus, in a color
+            // that shows on both the plain and the selected fill.
+            .when(keyboard_focus && self.cursor == Some(position), |row| {
+                row.relative().child(
+                    div()
+                        .absolute()
+                        .left_0p5()
+                        .top_1()
+                        .bottom_1()
+                        .w_0p5()
+                        .rounded_full()
+                        .bg(selection.map_or(theme.ring, |(_, text)| text)),
+                )
+            })
             .child(icon)
             .child(
                 div()
@@ -363,7 +398,14 @@ impl Browser {
                     .cloned()
                     .or_else(|| detail.map(|value| value.size.clone()))
                     .unwrap_or_default();
-                row.child(div().w_20().text_right().text_xs().child(size_text))
+                row.child(
+                    div()
+                        .w_20()
+                        .text_right()
+                        .text_xs()
+                        .text_color(tint)
+                        .child(size_text),
+                )
             })
             .when(details && self.options.date_column, |row| {
                 row.child(
@@ -433,19 +475,63 @@ impl Browser {
             })
     }
 
+    /// The listing of the folder (or the search results, archive, columns or
+    /// gallery that replace it). Rendered by [`FolderContents`].
+    pub(super) fn folder_contents(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(search_el) = self.search_view(cx) {
+            search_el
+        } else if let Some(archive_el) = self.archive_virtual_list(cx) {
+            archive_el
+        } else {
+            match self.options.layout {
+                Layout::Columns => self.column_view(cx),
+                Layout::Gallery => self.gallery_view(cx),
+                _ => v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when(self.options.layout == Layout::Details, |panel| {
+                        panel.child(
+                            h_flex()
+                                // The rows are inset by 4px more.
+                                .px_4()
+                                .gap_2()
+                                .h_7()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(div().flex_1().child("Name"))
+                                .child(div().w_20().child("Type"))
+                                .when(self.options.size_column, |row| {
+                                    row.child(div().w_20().text_right().child("Size"))
+                                })
+                                .when(self.options.date_column, |row| {
+                                    row.child(div().w_40().text_right().child("Modified"))
+                                }),
+                        )
+                    })
+                    .child(self.file_list(cx))
+                    .into_any_element(),
+            }
+        }
+    }
+
     pub(super) fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = div()
             .id("files")
             .test_support()
             .key_context("FileList")
             .track_focus(&self.focus)
-            .focus_visible(|style| style.border_1().border_color(cx.theme().ring))
+            .when(self.cursor.is_none(), |panel| {
+                panel.focus_visible(|style| style.border_1().border_color(cx.theme().ring))
+            })
             .role(Role::ListBox)
             .aria_label("Files")
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
+            // Selected rows are inset from the pane edges, as in Explorer.
+            .px_1()
             .on_key_down(
                 cx.listener(|this, key: &KeyDownEvent, _, cx| this.type_to_select(key, cx)),
             )
@@ -532,15 +618,19 @@ impl Browser {
                     uniform_list(
                         "file-rows",
                         self.rows.len().div_ceil(columns),
-                        cx.processor(move |this, visible: Range<usize>, _window, cx| {
+                        cx.processor(move |this, visible: Range<usize>, window, cx| {
                             #[cfg(feature = "native-benchmark")]
-                            this.measure_frame(visible.clone(), _window, cx);
+                            this.measure_frame(visible.clone(), window, cx);
+                            // Keyboard focus shows on the row the cursor is on.
+                            let keyboard_focus =
+                                this.focus.is_focused(window) && window.last_input_was_keyboard();
                             this.request_media(visible.start * columns..visible.end * columns, cx);
                             visible
                                 .map(|line| {
                                     let range =
                                         line * columns..((line + 1) * columns).min(this.rows.len());
-                                    let cells = range.map(|position| this.row(position, cx));
+                                    let cells = range
+                                        .map(|position| this.row(position, keyboard_focus, cx));
                                     h_flex()
                                         .w_full()
                                         .when(this.options.layout == Layout::Grid, |row| {
@@ -613,7 +703,7 @@ impl Browser {
             .flex_shrink_0()
             .gap_3()
             .px_3()
-            .py_2()
+            .py_1()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
@@ -676,23 +766,39 @@ impl Render for FileDrag {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = (window.viewport_size().width / window.rem_size())
-            - if self.sidebar { 11. } else { 0. }
-            - if self.media.open && self.options.layout != Layout::Gallery {
-                18.
+        // Lay out for this pane's own width. In a split, that is half of the
+        // window, and the first frame has not been measured yet.
+        let pane = self.pane_width.unwrap_or(window.viewport_size().width) / window.rem_size();
+        self.header_fit = HeaderFit::for_width(pane);
+        let content =
+            pane - if self.sidebar_visible() {
+                SIDEBAR_REMS
+            } else {
+                0.
+            } - if self.media.open && self.options.layout != Layout::Gallery {
+                PREVIEW_REMS
             } else {
                 0.
             };
+        self.toolbar_fit = ToolbarFit::for_width(content);
         self.columns = if self.options.layout == Layout::Grid {
-            ((width / if self.options.large_icons { 10. } else { 7. }).floor() as usize).max(1)
+            ((content / if self.options.large_icons { 10. } else { 7. }).floor() as usize).max(1)
         } else {
             1
+        };
+        let contents = match &self.contents {
+            Some(contents) => contents.clone(),
+            None => {
+                let browser = cx.entity();
+                let contents = cx.new(|cx| FolderContents::new(&browser, cx));
+                self.contents = Some(contents.clone());
+                contents
+            }
         };
         let root = v_flex()
             .id("browser")
             .key_context("Folio")
             .size_full()
-            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.forward(window, cx)))
@@ -718,7 +824,7 @@ impl Render for Browser {
                 if this.sidebar_start.is_focused(window) {
                     this.focus.focus(window, cx);
                 } else if !this.places.folders.is_empty() {
-                    this.sidebar = true;
+                    this.set_sidebar_visible(true);
                     this.sidebar_start.focus(window, cx);
                     cx.notify();
                 }
@@ -771,42 +877,53 @@ impl Render for Browser {
                 }
                 cx.notify();
             }));
-        let main_content = if let Some(search_el) = self.search_view(cx) {
-            search_el
-        } else if let Some(archive_el) = self.archive_virtual_list(cx) {
-            archive_el
-        } else {
-            match self.options.layout {
-                Layout::Columns => self.column_view(cx),
-                Layout::Gallery => self.gallery_view(cx),
-                _ => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .when(self.options.layout == Layout::Details, |panel| {
-                        panel.child(
-                            h_flex()
-                                .px_3()
-                                .gap_2()
-                                .h_7()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(div().flex_1().child("Name"))
-                                .child(div().w_20().child("Type"))
-                                .when(self.options.size_column, |row| {
-                                    row.child(div().w_20().text_right().child("Size"))
-                                })
-                                .when(self.options.date_column, |row| {
-                                    row.child(div().w_40().text_right().child("Modified"))
-                                }),
-                        )
-                    })
-                    .child(self.file_list(cx))
-                    .into_any_element(),
-            }
-        };
         let root = self.install_actions(root, cx);
         let root = self.install_native_actions(root, cx);
+        // The navigation row and the sidebar sit directly on the window
+        // material. The command bar, the listing and the status bar form the
+        // content layer above it.
+        let content = v_flex()
+            .id("content-layer")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            // Edged as in Explorer, so that the layer reads over the material.
+            .when(cfg!(windows), |layer| {
+                layer
+                    .rounded_tl_lg()
+                    .overflow_hidden()
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+            })
+            .bg(crate::surface::content_fill(cx))
+            .child(self.tools(cx))
+            .children(self.folder_size_banner(cx))
+            .children(self.download_banner(cx))
+            .children(self.network_banner(cx))
+            .children(self.transfers_panel(cx))
+            .children(self.command_panel(cx))
+            .when_some(self.notice.clone(), |layer, notice| {
+                layer.child(
+                    h_flex()
+                        .id("notice")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().text_sm().child(notice))
+                        .child(tool("dismiss-notice", "Dismiss", IconName::Close).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.notice = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
+            .child(contents.cached(StyleRefinement::default().flex_1().min_h_0().w_full()))
+            .child(self.status(cx));
         self.search_actions(root, cx)
             .relative()
             .children(self.state_notices_banner(cx))
@@ -826,45 +943,22 @@ impl Render for Browser {
                     )
                 },
             )
-            .child(self.tools(cx))
-            .children(self.folder_size_banner(cx))
-            .children(self.download_banner(cx))
-            .children(self.network_banner(cx))
-            .children(self.transfers_panel(cx))
-            .children(self.command_panel(cx))
-            .when_some(self.notice.clone(), |panel, notice| {
-                panel.child(
-                    h_flex()
-                        .id("notice")
-                        .test_support()
-                        .role(Role::Status)
-                        .aria_label(notice.clone())
-                        .px_3()
-                        .py_1()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().text_sm().child(notice))
-                        .child(tool("dismiss-notice", "Dismiss", IconName::Close).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.notice = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
             .child(
                 h_flex()
                     .items_stretch()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .when(self.sidebar, |panel| panel.child(self.sidebar_view(cx)))
-                    .child(v_flex().flex_1().min_w_0().h_full().child(main_content))
+                    .when(self.sidebar_visible(), |panel| {
+                        panel.child(self.sidebar_view(cx))
+                    })
+                    .child(content)
                     .when(
                         self.media.open && self.options.layout != Layout::Gallery,
                         |panel| panel.child(self.preview_view(cx)),
                     ),
             )
-            .child(self.status(cx))
             .children(self.phase2_overlays(cx))
+            .child(measure_pane_width(cx.entity()))
     }
 }

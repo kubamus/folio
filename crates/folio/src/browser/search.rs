@@ -701,11 +701,8 @@ impl Browser {
         let hit = panel.hits.get(position)?;
         let selected = panel.cursor == Some(position);
         let theme = cx.theme();
-        let tint = if selected {
-            theme.primary_foreground
-        } else {
-            theme.muted_foreground
-        };
+        let selection = selected.then(|| crate::selection_colors(cx));
+        let tint = selection.map_or(theme.muted_foreground, |(_, text)| text);
         let folder = hit.flags & flags::FOLDER != 0;
         let icon = if hit.flags & flags::LINK != 0 {
             IconName::Link
@@ -741,9 +738,8 @@ impl Browser {
                 .gap_2()
                 .items_center()
                 .text_sm()
-                .when(selected, |row| {
-                    row.bg(theme.primary).text_color(theme.primary_foreground)
-                })
+                .rounded_md()
+                .when_some(selection, |row, (fill, text)| row.bg(fill).text_color(text))
                 .when(!selected, |row| {
                     let hover = theme.muted;
                     row.hover(move |row| row.bg(hover))

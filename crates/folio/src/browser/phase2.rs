@@ -17,7 +17,7 @@ use folio_core::{
     operations::Progress,
     queue::TransferState,
     size::{FolderSizeProgress, FolderSizeSnapshot, calculate_folder_size},
-    state::{LayoutMode, Settings, SortField, StartupBehavior, ToolbarItem},
+    state::{LayoutMode, Settings, SortField, StartupBehavior},
 };
 use gpui_kit::{
     assets::IconName,
@@ -113,13 +113,26 @@ pub(super) struct Phase2State {
     pub connect_dialog: Option<super::network::ConnectDialog>,
 }
 
+/// Fades an overlay in over a short interval, as native dialogs and sheets
+/// appear. With reduced motion the overlay is drawn at full opacity at once.
+fn fade_in(id: &'static str, overlay: AnyElement, cx: &App) -> AnyElement {
+    const FADE_IN: Duration = Duration::from_millis(120);
+    let container = div().absolute().inset_0().child(overlay);
+    if cx.reduce_motion() {
+        return container.into_any_element();
+    }
+    container
+        .with_animation(
+            id,
+            Animation::new(FADE_IN).with_easing(ease_out_quint()),
+            |container, progress| container.opacity(progress),
+        )
+        .into_any_element()
+}
+
 impl Browser {
     pub(super) fn is_compact(&self, cx: &App) -> bool {
         AppState::get(cx).is_some_and(|s| s.settings.compact_mode)
-    }
-
-    pub(super) fn toolbar_shows(&self, item: ToolbarItem, cx: &App) -> bool {
-        AppState::get(cx).is_none_or(|s| s.settings.toolbar_items.contains(&item))
     }
 
     // --- Archive virtual folder browsing & operations ---
@@ -924,7 +937,7 @@ impl Browser {
                 self.media.properties = false;
                 self.update_preview(cx);
             }
-            "toggle_sidebar" => self.sidebar = !self.sidebar,
+            "toggle_sidebar" => self.set_sidebar_visible(!self.sidebar_visible()),
             "bulk_rename" => self.open_bulk_rename(window, cx),
             "compress_zip" => self.compress_selected_to_zip(None, cx),
             "compress_zip_pw" => self.prompt_archive_password(true, window, cx),
@@ -989,6 +1002,7 @@ impl Browser {
             .w_full()
             .gap_1()
             .p_2();
+        let (selection_fill, selection_text) = crate::selection_colors(cx);
         for (idx, entry) in archive.visible.iter().enumerate() {
             let selected = self.cursor == Some(idx);
             let is_dir = entry.is_dir;
@@ -1010,7 +1024,7 @@ impl Browser {
                     .text_sm()
                     .items_center()
                     .when(selected, |r| {
-                        r.bg(theme.primary).text_color(theme.primary_foreground)
+                        r.bg(selection_fill).text_color(selection_text)
                     })
                     .when(!selected, |r| r.hover(|r| r.bg(theme.muted)))
                     .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
@@ -1265,6 +1279,7 @@ impl Browser {
             .border_color(theme.border)
             .p_2()
             .gap_2();
+        let (selection_fill, selection_text) = crate::selection_colors(cx);
         for (pos, &id) in self.rows.iter().take(200).enumerate() {
             let entry = self.directory.entry(id);
             let selected = self.selection.contains(pos);
@@ -1295,7 +1310,7 @@ impl Browser {
                     .items_center()
                     .justify_center()
                     .when(selected, |card| {
-                        card.bg(theme.primary).text_color(theme.primary_foreground)
+                        card.bg(selection_fill).text_color(selection_text)
                     })
                     .when(!selected, |card| card.hover(|c| c.bg(theme.muted)))
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
@@ -1582,26 +1597,18 @@ impl Browser {
     }
 
     pub(super) fn phase2_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut overlays = Vec::new();
-        if let Some(ql) = self.quick_look_overlay(cx) {
-            overlays.push(ql);
-        }
-        if let Some(br) = self.bulk_rename_overlay(cx) {
-            overlays.push(br);
-        }
-        if let Some(pw) = self.archive_password_overlay(cx) {
-            overlays.push(pw);
-        }
-        if let Some(cp) = self.command_palette_overlay(cx) {
-            overlays.push(cp);
-        }
-        if let Some(st) = self.settings_overlay(cx) {
-            overlays.push(st);
-        }
-        if let Some(connect) = self.connect_overlay(cx) {
-            overlays.push(connect);
-        }
+        let overlays = [
+            ("quick-look-fade", self.quick_look_overlay(cx)),
+            ("bulk-rename-fade", self.bulk_rename_overlay(cx)),
+            ("archive-password-fade", self.archive_password_overlay(cx)),
+            ("command-palette-fade", self.command_palette_overlay(cx)),
+            ("settings-fade", self.settings_overlay(cx)),
+            ("connect-fade", self.connect_overlay(cx)),
+        ];
         overlays
+            .into_iter()
+            .filter_map(|(id, overlay)| Some(fade_in(id, overlay?, cx)))
+            .collect()
     }
 
     fn bulk_rename_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1655,7 +1662,7 @@ impl Browser {
                 .id("bulk-rename-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(theme.background.opacity(0.8))
+                .bg(theme.background.opacity(0.48))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1665,6 +1672,7 @@ impl Browser {
                         .w(rems(42.))
                         .max_h(rems(34.))
                         .bg(theme.popover)
+                        .shadow_md()
                         .border_1()
                         .border_color(theme.border)
                         .rounded_lg()
@@ -1807,7 +1815,7 @@ impl Browser {
                 .id("archive-pw-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(theme.background.opacity(0.8))
+                .bg(theme.background.opacity(0.48))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1815,6 +1823,7 @@ impl Browser {
                     v_flex()
                         .w(rems(24.))
                         .bg(theme.popover)
+                        .shadow_md()
                         .border_1()
                         .border_color(theme.border)
                         .rounded_lg()
@@ -1863,7 +1872,8 @@ impl Browser {
                     .small()
                     .w_full()
                     .justify_start()
-                    .label(label)
+                    .child(div().w_full().truncate().text_left().child(label))
+                    .accessibility_label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.execute_palette_command(id, window, cx);
                     })),
@@ -1874,7 +1884,7 @@ impl Browser {
                 .id("palette-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(theme.background.opacity(0.75))
+                .bg(theme.background.opacity(0.38))
                 .flex()
                 .items_start()
                 .justify_center()
@@ -1888,6 +1898,7 @@ impl Browser {
                         .id("palette-modal")
                         .w(rems(32.))
                         .bg(theme.popover)
+                        .shadow_md()
                         .border_1()
                         .border_color(theme.border)
                         .rounded_lg()
@@ -1917,7 +1928,8 @@ impl Browser {
         }
         let settings = AppState::get(cx)?.settings.clone();
         let theme = cx.theme();
-        let (popover, border, scrim) = (theme.popover, theme.border, theme.background.opacity(0.8));
+        let (popover, border, scrim) =
+            (theme.popover, theme.border, theme.background.opacity(0.48));
 
         let body = v_flex()
             .id("settings-body")
@@ -1960,7 +1972,6 @@ impl Browser {
             })
             .child(self.general_settings_section(&settings, cx))
             .child(self.search_settings_section(cx))
-            .child(self.toolbar_settings_section(&settings, cx))
             .child(self.shortcuts_settings_section(&settings, cx))
             .overflow_y_scrollbar();
 
@@ -2174,57 +2185,6 @@ impl Browser {
                 },
                 cx,
             ))
-            .into_any_element()
-    }
-
-    fn toolbar_settings_section(&self, settings: &Settings, cx: &Context<Self>) -> AnyElement {
-        let mut items = v_flex().gap_1();
-        for &item in ToolbarItem::ALL {
-            let visible = settings.toolbar_items.contains(&item);
-            items = items.child(Self::toolbar_item_row(item, visible, cx));
-        }
-        v_flex()
-            .gap_1()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(settings_section_title("Customize toolbar"))
-            .child(items)
-            .into_any_element()
-    }
-
-    /// One toolbar item: a visibility checkbox and, while it is shown, buttons
-    /// that move it earlier or later in the toolbar.
-    fn toolbar_item_row(item: ToolbarItem, visible: bool, cx: &Context<Self>) -> AnyElement {
-        let move_button = |id: &'static str, label: &'static str, step: isize| {
-            Button::new((id, item as usize))
-                .ghost()
-                .xsmall()
-                .label(label)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    AppState::update(cx, |state| state.settings.move_toolbar_item(item, step));
-                    AppState::save_settings(cx);
-                    cx.notify();
-                }))
-        };
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Checkbox::new(("tb-vis", item as usize))
-                    .small()
-                    .label(item.label())
-                    .checked(visible)
-                    .on_change(cx.listener(move |_, _, _, cx| {
-                        AppState::update(cx, |state| state.settings.toggle_toolbar_item(item));
-                        AppState::save_settings(cx);
-                        cx.notify();
-                    })),
-            )
-            .when(visible, |row| {
-                row.child(move_button("tb-up", "↑", -1))
-                    .child(move_button("tb-dn", "↓", 1))
-            })
             .into_any_element()
     }
 

@@ -2,10 +2,13 @@
 //!
 //! - **Reduced motion:** GPUI Kit's components and transitions check
 //!   `cx.reduce_motion()`, and it reads the system setting when the app starts.
-//!   Folio draws no animation of its own, so this module only reads the
-//!   setting again when the user may have changed it.
+//!   Folio's only animation, the fade-in of its overlays, checks it too, so
+//!   this module only reads the setting again when the user may have changed
+//!   it.
 //! - **High contrast:** a Windows high contrast theme or macOS "Increase
 //!   contrast" replaces the theme's colors with a small high contrast palette.
+//! - **Transparency:** Mica or vibrancy only backs the window when the system
+//!   allows it and its light or dark material matches Folio's theme.
 //!
 //! Neither platform tells a GPUI app when these settings change, so
 //! [`refresh`] runs whenever one of Folio's windows is activated. That is when
@@ -18,6 +21,21 @@ use gpui_kit::{
 };
 
 use crate::workspace::Workspace;
+
+/// What the system offered for window materials when it was last sampled.
+///
+/// Reading it asks the registry or AppKit, so it is sampled when the app
+/// starts, a window is activated or the appearance changes, never per frame.
+#[derive(Clone, Copy, Default)]
+struct SystemMaterial {
+    /// Mica or vibrancy is available: the OS supports it and the user has not
+    /// turned transparency off.
+    transparency: bool,
+    /// The system's own light or dark appearance, which the material follows.
+    dark: bool,
+}
+
+impl Global for SystemMaterial {}
 
 /// The high contrast preference the theme was last built for.
 #[derive(Default)]
@@ -52,6 +70,7 @@ const INCREASED_CONTRAST_DARK: ContrastColors = ContrastColors {
 /// Call once at startup, before the first theme is applied.
 pub(crate) fn install(cx: &mut App) {
     cx.set_global(HighContrastPreference(folio_platform::high_contrast()));
+    sample_material(cx);
     cx.observe_new(|_: &mut Workspace, window, cx| {
         let Some(window) = window else {
             return;
@@ -59,6 +78,8 @@ pub(crate) fn install(cx: &mut App) {
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 refresh(cx);
+                // The window being activated cannot be updated through its handle.
+                window.set_background_appearance(crate::backdrop(cx));
             }
         })
         .detach();
@@ -70,6 +91,47 @@ pub(crate) fn install(cx: &mut App) {
 pub(crate) fn refresh(cx: &mut App) {
     gpui_kit::base::apply_system_reduce_motion(cx);
     set_high_contrast(folio_platform::high_contrast(), cx);
+    update_backdrop(None, cx);
+}
+
+/// Whether the native window material may show through Folio's translucent
+/// surfaces. Over a material of the opposite appearance, for example a light
+/// theme chosen on a dark system, text would lose its contrast.
+pub(crate) fn material_is_legible(cx: &App) -> bool {
+    let material = cx
+        .try_global::<SystemMaterial>()
+        .copied()
+        .unwrap_or_default();
+    material.transparency && material.dark == cx.theme().is_dark()
+}
+
+fn sample_material(cx: &mut App) {
+    let dark = matches!(
+        cx.window_appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    );
+    cx.set_global(SystemMaterial {
+        transparency: folio_platform::transparency_enabled(),
+        dark,
+    });
+}
+
+/// Samples the system material again and gives every window the backdrop that
+/// results. `current` is the window being updated, which cannot be reached
+/// through its handle.
+pub(crate) fn update_backdrop(current: Option<&mut Window>, cx: &mut App) {
+    sample_material(cx);
+    let backdrop = crate::backdrop(cx);
+    if let Some(window) = current {
+        window.set_background_appearance(backdrop);
+    }
+    for window in cx.windows() {
+        // Fails only for the window that is being updated right now.
+        let _ = window.update(cx, |_, window, _| {
+            window.set_background_appearance(backdrop)
+        });
+    }
+    cx.refresh_windows();
 }
 
 /// Rebuilds the theme when the preference differs from the one it was built for.
@@ -82,7 +144,7 @@ fn set_high_contrast(preference: HighContrast, cx: &mut App) {
     crate::apply_appearance(crate::appearance(cx), None, cx);
 }
 
-fn high_contrast(cx: &App) -> HighContrast {
+pub(crate) fn high_contrast(cx: &App) -> HighContrast {
     cx.try_global::<HighContrastPreference>()
         .map(|preference| preference.0)
         .unwrap_or_default()
@@ -319,11 +381,11 @@ mod tests {
     // Not `super::*`: it would bring in GPUI Kit's own `test` attribute.
     use super::{
         ContrastColors, HighContrast, INCREASED_CONTRAST_DARK, INCREASED_CONTRAST_LIGHT,
-        high_contrast, install, mix, refresh, set_high_contrast,
+        SystemMaterial, high_contrast, install, mix, refresh, set_high_contrast,
     };
     use crate::Appearance;
     use gpui_kit::{
-        Hsla, TestAppContext,
+        Hsla, TestAppContext, WindowBackgroundAppearance,
         component::{ActiveTheme, Theme, ThemeColor},
         rgb,
     };
@@ -495,5 +557,40 @@ mod tests {
             HighContrast::Increased => assert_eq!(background, INCREASED_CONTRAST_LIGHT.window),
             HighContrast::Off => {}
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_window_material_only_shows_where_text_stays_legible_over_it(cx: &mut TestAppContext) {
+        init(cx); // A light theme.
+        let backdrop = |transparency, dark, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.set_global(SystemMaterial { transparency, dark });
+                crate::backdrop(cx)
+            })
+        };
+        // A light theme on a dark system would put dark text on a dark material.
+        assert_eq!(backdrop(true, true, cx), WindowBackgroundAppearance::Opaque);
+        // Transparency switched off, or unsupported before Windows 11 22H2.
+        assert_eq!(
+            backdrop(false, false, cx),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            backdrop(true, false, cx),
+            WindowBackgroundAppearance::Blurred
+        );
+    }
+
+    #[gpui_kit::test]
+    fn high_contrast_always_gets_an_opaque_window(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| set_high_contrast(HighContrast::Theme(WINDOWS_PALETTE), cx));
+        cx.update(|cx| {
+            cx.set_global(SystemMaterial {
+                transparency: true,
+                dark: false,
+            });
+            assert_eq!(crate::backdrop(cx), WindowBackgroundAppearance::Opaque);
+        });
     }
 }

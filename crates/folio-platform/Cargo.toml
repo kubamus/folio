@@ -23,6 +23,7 @@ image = { workspace = true }
 windows-collections = "0.3"
 trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded"] }
 clipboard-win = { version = "5.5", features = ["std"] }
+windows-version = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

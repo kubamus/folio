@@ -1,4 +1,4 @@
-//! The operating system's high contrast preference.
+//! The operating system's high contrast and transparency preferences.
 //!
 //! Reduced motion is not read here: GPUI Kit already reads it from the same
 //! system settings (see `gpui_kit::base::apply_system_reduce_motion`).
@@ -48,6 +48,23 @@ impl HighContrast {
     }
 }
 
+/// Whether the system lets windows show a translucent material behind their
+/// content: Mica on Windows 11 (build 22621 and later, "Transparency effects"
+/// on), vibrancy on macOS unless "Reduce transparency" is on.
+///
+/// This reads the registry or AppKit, so sample it when a window opens or is
+/// activated rather than while rendering.
+pub fn transparency_enabled() -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        system::transparency_enabled()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        false
+    }
+}
+
 /// Reads the current high contrast preference.
 ///
 /// This is a few system calls that neither block nor touch the file system, so
@@ -81,5 +98,10 @@ mod tests {
         // The answer depends on the machine running the test; reading twice
         // without a settings change must agree.
         assert_eq!(high_contrast(), high_contrast());
+    }
+
+    #[test]
+    fn reading_transparency_does_not_fail_and_is_stable() {
+        assert_eq!(transparency_enabled(), transparency_enabled());
     }
 }

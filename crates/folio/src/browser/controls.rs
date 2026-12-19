@@ -1,18 +1,18 @@
 use super::{
     Browser,
     commands::{EditKind, Request},
-    projection::{Layout, Sort},
+    pane_fit::ToolbarFit,
+    projection::{Layout, Sort, ViewOptions},
     view::tool,
 };
 use crate::app_state::AppState;
-use folio_core::state::ToolbarItem;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
-        menu::DropdownMenu,
+        menu::{DropdownMenu, PopupMenu},
     },
     prelude::FluentBuilder,
     *,
@@ -214,7 +214,8 @@ pub(crate) fn set_menus(cx: &mut App) {
             MenuItem::action("Gallery", GalleryView),
             MenuItem::separator(),
             MenuItem::action("Sidebar", ToggleSidebar),
-            MenuItem::action("Preview", TogglePreview),
+            MenuItem::action("Details Pane", TogglePreview),
+            MenuItem::action("Split View", crate::workspace::ToggleSplitPane),
             MenuItem::action("Quick Look", QuickLook),
             MenuItem::action("Compact Mode", ToggleCompactMode),
             MenuItem::separator(),
@@ -285,7 +286,7 @@ impl Browser {
             .on_action(cx.listener(|this, _: &ShowProperties, _, cx| this.preview(true, cx)))
             .on_action(cx.listener(|this, _: &TogglePreview, _, cx| this.preview(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar = !this.sidebar;
+                this.set_sidebar_visible(!this.sidebar_visible());
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ListView, _, cx| this.layout(Layout::List, cx)))
@@ -420,10 +421,16 @@ impl Browser {
             }))
     }
 
+    /// The command bar, in the order of Explorer's: New, the clipboard and
+    /// edit commands as icons, Sort and View, then More. The details pane
+    /// toggle is at the far end. Everything else is in More, the View menu or
+    /// a shortcut. [`ToolbarFit`] moves commands into More as the pane narrows.
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let options = self.options;
         let focus = self.focus.clone();
-        let file_focus = focus.clone();
+        let more_focus = focus.clone();
+        let new_focus = focus.clone();
+        let sort_focus = focus.clone();
         let selected = self.selection.count();
         let busy = self.is_busy() || self.commands.is_confirming();
         let undo = self.commands.has_undo();
@@ -435,16 +442,45 @@ impl Browser {
         };
         let preview = self.media.open;
         let system_actions = self.system_actions_for_menu(cx);
-        let sidebar = self.sidebar;
+        let sidebar = self.sidebar_visible();
         let compact = self.is_compact(cx);
         let appearance = crate::appearance(cx);
-        let view = Button::new("view-menu")
+        let fit = self.toolbar_fit;
+        let full = fit == ToolbarFit::Full;
+        let minimal = fit == ToolbarFit::Minimal;
+        let recursive = self.recursive;
+        let border = cx.theme().border;
+        // The queue has a button only while it has something to show.
+        let transfers_shown = self.phase2.transfers_open
+            || AppState::get(cx).is_some_and(|state| state.transfers.has_active());
+
+        let new_menu = Button::new("new-menu")
+            .ghost()
+            .small()
+            .icon(IconName::Plus)
+            .label("New")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                menu.action_context(new_focus.clone())
+                    .menu_with_enable("Folder", Box::new(CreateFolder), !busy)
+                    .menu_with_enable("File", Box::new(CreateFile), !busy)
+            });
+        let sort_menu = Button::new("sort-menu")
+            .ghost()
+            .small()
+            .label("Sort")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                sort_commands(menu.action_context(sort_focus.clone()), options)
+            });
+        let view_menu = Button::new("view-menu")
             .ghost()
             .small()
             .label("View")
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 menu.action_context(focus.clone())
+                    .scrollable(true)
                     .menu_with_check("List", options.layout == Layout::List, Box::new(ListView))
                     .menu_with_check(
                         "Details",
@@ -464,29 +500,6 @@ impl Browser {
                     )
                     .separator()
                     .menu_with_check(
-                        "Sort by name",
-                        options.sort == Sort::Name,
-                        Box::new(SortName),
-                    )
-                    .menu_with_check(
-                        "Sort by type",
-                        options.sort == Sort::Type,
-                        Box::new(SortType),
-                    )
-                    .menu_with_check(
-                        "Sort by size",
-                        options.sort == Sort::Size,
-                        Box::new(SortSize),
-                    )
-                    .menu_with_check(
-                        "Sort by date",
-                        options.sort == Sort::Modified,
-                        Box::new(SortDate),
-                    )
-                    .menu_with_check("Descending", options.descending, Box::new(ReverseSort))
-                    .menu_with_check("Group by type", options.grouped, Box::new(GroupType))
-                    .separator()
-                    .menu_with_check(
                         "File extensions",
                         options.extensions,
                         Box::new(ToggleExtensions),
@@ -494,9 +507,11 @@ impl Browser {
                     .menu_with_check("Size column", options.size_column, Box::new(SizeColumn))
                     .menu_with_check("Date column", options.date_column, Box::new(DateColumn))
                     .menu_with_check("Large icons", options.large_icons, Box::new(IconSize))
-                    .menu_with_check("Sidebar", sidebar, Box::new(ToggleSidebar))
-                    .menu_with_check("Preview", preview, Box::new(TogglePreview))
                     .menu_with_check("Compact mode", compact, Box::new(ToggleCompactMode))
+                    .separator()
+                    .menu_with_check("Sidebar", sidebar, Box::new(ToggleSidebar))
+                    .menu_with_check("Details pane", preview, Box::new(TogglePreview))
+                    .menu("Split view", Box::new(crate::workspace::ToggleSplitPane))
                     .separator()
                     .menu_with_check(
                         "System theme",
@@ -514,231 +529,248 @@ impl Browser {
                         Box::new(ThemeDark),
                     )
             });
+        let more_menu = tool("more", "More actions", IconName::Ellipsis).dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |menu, _, _| {
+                // The menu opens towards the start of the window: it is wider
+                // than the space right of its button in a narrow window. It
+                // grows as the bar overflows into it, so it must scroll
+                // rather than run past the bottom of the window.
+                let menu = menu.action_context(more_focus.clone()).scrollable(true);
+                let menu = more_menu_commands(
+                    menu,
+                    MoreMenuState {
+                        fit,
+                        options,
+                        selected,
+                        busy,
+                        undo,
+                        undo_label,
+                        redo,
+                        recursive,
+                        preview,
+                        transfers: transfers_shown,
+                    },
+                );
+                let menu = menu
+                    .menu_with_enable("Open with system", Box::new(OpenSystem), selected == 1)
+                    .menu_with_enable(
+                        format!("Reveal in {}", super::native::file_manager_name()),
+                        Box::new(RevealInSystem),
+                        selected <= 1,
+                    )
+                    .menu_with_enable("Duplicate", Box::new(Duplicate), selected > 0 && !busy)
+                    .menu_with_enable("Bulk rename…", Box::new(BulkRename), selected > 0 && !busy)
+                    .menu_with_enable(
+                        "Calculate folder size",
+                        Box::new(CalculateFolderSize),
+                        !busy,
+                    )
+                    .separator()
+                    .menu_with_enable(
+                        "Download (online-only files)",
+                        Box::new(CloudDownload),
+                        selected > 0 && !busy,
+                    )
+                    .menu_with_enable(
+                        "Always keep on this device",
+                        Box::new(CloudKeep),
+                        cfg!(windows) && selected > 0 && !busy,
+                    )
+                    .menu_with_enable("Free up space", Box::new(CloudFree), selected > 0 && !busy)
+                    .separator()
+                    .menu_with_enable(
+                        "Compress to ZIP",
+                        Box::new(CompressZip),
+                        selected > 0 && !busy,
+                    )
+                    .menu_with_enable(
+                        "Compress to encrypted ZIP…",
+                        Box::new(CompressZipPassword),
+                        selected > 0 && !busy,
+                    )
+                    .menu_with_enable(
+                        "Extract archive",
+                        Box::new(ExtractArchive),
+                        selected == 1 && !busy,
+                    )
+                    .separator()
+                    .menu_with_enable(
+                        "Create symbolic link",
+                        Box::new(CreateSymlink),
+                        selected == 1 && !busy,
+                    )
+                    .menu_with_enable(
+                        if cfg!(target_os = "macos") {
+                            "Create alias"
+                        } else {
+                            "Create shortcut (.lnk)"
+                        },
+                        Box::new(CreateNativeLink),
+                        selected == 1 && !busy,
+                    )
+                    .separator()
+                    .menu_with_enable("Properties", Box::new(ShowProperties), selected == 1)
+                    .menu("Select all", Box::new(SelectAllItems))
+                    .separator()
+                    .menu_with_enable(
+                        "Delete permanently…",
+                        Box::new(DeleteForever),
+                        selected > 0 && !busy,
+                    );
+                system_actions(menu)
+            },
+        );
         h_flex()
+            .id("file-commands")
+            .overflow_x_scroll()
             .flex_shrink_0()
-            .px_3()
-            .py_1()
+            .h_10()
+            .items_center()
+            .px_2()
             .gap_1()
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                tool("sidebar", "Sidebar", IconName::PanelLeft)
-                    .selected(sidebar)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar = !this.sidebar;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                tool("new-folder", "New folder", IconName::FolderPlus)
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.edit(EditKind::Folder, window, cx)),
-                    ),
-            )
-            .child(
-                tool("new-file", "New file", IconName::FilePlus)
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.edit(EditKind::File, window, cx)),
-                    ),
-            )
-            .child(
-                tool("cut", "Cut", IconName::Scissors)
-                    .disabled(selected == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_selection(true, cx))),
-            )
-            .child(
-                tool("copy", "Copy", IconName::Copy)
-                    .disabled(selected == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_selection(false, cx))),
-            )
-            .child(
-                tool("paste", "Paste", IconName::ClipboardPaste)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.run(Request::Paste(this.path().to_owned()), cx)
-                    })),
-            )
-            .child(
-                tool("rename", "Rename", IconName::Pencil)
-                    .disabled(busy || selected != 1)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.edit(EditKind::Rename, window, cx)),
-                    ),
-            )
-            .child(
-                tool("trash", "Move to trash", IconName::Trash)
-                    .disabled(busy || selected == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(false, cx))),
-            )
-            .child(
-                tool("undo", undo_label, IconName::Undo2)
-                    .disabled(busy || !undo)
-                    .on_click(cx.listener(|this, _, _, cx| this.history_command(false, cx))),
-            )
-            .child(
-                tool("redo", "Redo", IconName::Redo2)
-                    .disabled(busy || !redo)
-                    .on_click(cx.listener(|this, _, _, cx| this.history_command(true, cx))),
-            )
-            .child(
-                tool("more", "More file actions", IconName::Ellipsis).dropdown_menu(
-                    move |menu, _, _| {
-                        let menu = menu
-                            .action_context(file_focus.clone())
-                            .menu_with_enable(
-                                "Open with system",
-                                Box::new(OpenSystem),
-                                selected == 1,
-                            )
-                            .menu_with_enable(
-                                format!("Reveal in {}", super::native::file_manager_name()),
-                                Box::new(RevealInSystem),
-                                selected <= 1,
-                            )
-                            .menu_with_enable(
-                                "Duplicate",
-                                Box::new(Duplicate),
-                                selected > 0 && !busy,
-                            )
-                            .menu_with_enable(
-                                "Bulk rename…",
-                                Box::new(BulkRename),
-                                selected > 0 && !busy,
-                            )
-                            .menu_with_enable(
-                                "Calculate folder size",
-                                Box::new(CalculateFolderSize),
-                                !busy,
-                            )
-                            .separator()
-                            .menu_with_enable(
-                                "Download (online-only files)",
-                                Box::new(CloudDownload),
-                                selected > 0 && !busy,
-                            )
-                            .menu_with_enable(
-                                "Always keep on this device",
-                                Box::new(CloudKeep),
-                                cfg!(windows) && selected > 0 && !busy,
-                            )
-                            .menu_with_enable(
-                                "Free up space",
-                                Box::new(CloudFree),
-                                selected > 0 && !busy,
-                            )
-                            .separator()
-                            .menu_with_enable(
-                                "Compress to ZIP",
-                                Box::new(CompressZip),
-                                selected > 0 && !busy,
-                            )
-                            .menu_with_enable(
-                                "Compress to encrypted ZIP…",
-                                Box::new(CompressZipPassword),
-                                selected > 0 && !busy,
-                            )
-                            .menu_with_enable(
-                                "Extract archive",
-                                Box::new(ExtractArchive),
-                                selected == 1 && !busy,
-                            )
-                            .separator()
-                            .menu_with_enable(
-                                "Create symbolic link",
-                                Box::new(CreateSymlink),
-                                selected == 1 && !busy,
-                            )
-                            .menu_with_enable(
-                                if cfg!(target_os = "macos") {
-                                    "Create alias"
-                                } else {
-                                    "Create shortcut (.lnk)"
-                                },
-                                Box::new(CreateNativeLink),
-                                selected == 1 && !busy,
-                            )
-                            .separator()
-                            .menu_with_enable("Properties", Box::new(ShowProperties), selected == 1)
-                            .menu("Select all", Box::new(SelectAllItems))
-                            .menu_with_enable(undo_label, Box::new(UndoOperation), undo && !busy)
-                            .separator()
-                            .menu_with_enable(
-                                "Delete permanently…",
-                                Box::new(DeleteForever),
-                                selected > 0 && !busy,
-                            );
-                        system_actions(menu)
-                    },
-                ),
-            )
-            .child(div().flex_1())
-            .when(self.toolbar_shows(ToolbarItem::Transfers, cx), |bar| {
+            .border_color(border)
+            .child(new_menu)
+            .child(toolbar_divider(border))
+            .when(!minimal, |bar| {
                 bar.child(
-                    Button::new("transfers-btn")
-                        .ghost()
-                        .small()
+                    tool("cut", "Cut", IconName::Scissors)
+                        .disabled(selected == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_selection(true, cx))),
+                )
+                .child(
+                    tool("copy", "Copy", IconName::Copy)
+                        .disabled(selected == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_selection(false, cx))),
+                )
+                .child(
+                    tool("paste", "Paste", IconName::ClipboardPaste)
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run(Request::Paste(this.path().to_owned()), cx)
+                        })),
+                )
+                .child(
+                    tool("rename", "Rename", IconName::Pencil)
+                        .disabled(busy || selected != 1)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.edit(EditKind::Rename, window, cx)
+                        })),
+                )
+                .child(
+                    tool("trash", "Delete", IconName::Trash)
+                        .disabled(busy || selected == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(false, cx))),
+                )
+                .child(toolbar_divider(border))
+            })
+            .when(full, |bar| bar.child(sort_menu))
+            .child(view_menu)
+            .child(more_menu)
+            .child(div().flex_1().min_w_2())
+            .when(transfers_shown, |bar| {
+                bar.child(
+                    tool("transfers-btn", "Transfers", IconName::ArrowLeftRight)
                         .selected(self.phase2.transfers_open)
-                        .label("Transfers")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.phase2.transfers_open = !this.phase2.transfers_open;
                             cx.notify();
                         })),
                 )
             })
-            .when(self.toolbar_shows(ToolbarItem::CommandPalette, cx), |bar| {
+            .when(full, |bar| {
                 bar.child(
-                    Button::new("palette-btn")
-                        .ghost()
-                        .small()
-                        .label("Commands")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_command_palette(window, cx);
-                        })),
+                    tool("preview", "Details pane", IconName::PanelRight)
+                        .selected(preview)
+                        .on_click(cx.listener(|this, _, _, cx| this.preview(false, cx))),
                 )
             })
-            .when(self.toolbar_shows(ToolbarItem::Settings, cx), |bar| {
-                bar.child(
-                    Button::new("settings-btn")
-                        .ghost()
-                        .small()
-                        .label("Settings")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.phase2.settings_open = !this.phase2.settings_open;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                Button::new("search-everywhere")
-                    .ghost()
-                    .small()
-                    .selected(self.search.is_some())
-                    .icon(Icon::new(IconName::FolderSearch))
-                    .label("Search")
-                    .tooltip("Search everywhere")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_search(None, window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("recursive")
-                    .ghost()
-                    .small()
-                    .selected(self.recursive)
-                    .label(if self.recursive {
-                        "Stop search"
-                    } else {
-                        "Subfolders"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.recursive_search(window, cx))),
-            )
-            .child(view)
-            .child(
-                tool("preview", "Preview", IconName::PanelRight)
-                    .selected(preview)
-                    .on_click(cx.listener(|this, _, _, cx| this.preview(false, cx))),
-            )
     }
+}
+
+fn toolbar_divider(color: Hsla) -> Div {
+    div().w_px().h_4().mx_1().bg(color)
+}
+
+/// The sort order, as menu items. Shared by the Sort menu and the More menu
+/// of a pane too narrow for the Sort button.
+fn sort_commands(menu: PopupMenu, options: ViewOptions) -> PopupMenu {
+    menu.menu_with_check("Name", options.sort == Sort::Name, Box::new(SortName))
+        .menu_with_check("Type", options.sort == Sort::Type, Box::new(SortType))
+        .menu_with_check("Size", options.sort == Sort::Size, Box::new(SortSize))
+        .menu_with_check("Date", options.sort == Sort::Modified, Box::new(SortDate))
+        .separator()
+        .menu_with_check("Descending", options.descending, Box::new(ReverseSort))
+        .menu_with_check("Group by type", options.grouped, Box::new(GroupType))
+}
+
+/// What the More menu needs to know about the pane.
+struct MoreMenuState {
+    fit: ToolbarFit,
+    options: ViewOptions,
+    selected: usize,
+    busy: bool,
+    undo: bool,
+    undo_label: &'static str,
+    redo: bool,
+    recursive: bool,
+    preview: bool,
+    transfers: bool,
+}
+
+/// The first part of the More menu: the commands the bar has no room to show
+/// as buttons, then the ones that never are. Shortcuts and actions are the
+/// same wherever a command is.
+fn more_menu_commands(mut menu: PopupMenu, state: MoreMenuState) -> PopupMenu {
+    let MoreMenuState {
+        fit,
+        options,
+        selected,
+        busy,
+        undo,
+        undo_label,
+        redo,
+        recursive,
+        preview,
+        transfers,
+    } = state;
+    if fit == ToolbarFit::Minimal {
+        menu = menu
+            .menu_with_enable("Cut", Box::new(CutItems), selected > 0)
+            .menu_with_enable("Copy", Box::new(CopyItems), selected > 0)
+            .menu_with_enable("Paste", Box::new(PasteItems), !busy)
+            .menu_with_enable("Rename", Box::new(Rename), !busy && selected == 1)
+            .menu_with_enable("Move to trash", Box::new(Recycle), !busy && selected > 0)
+            .separator();
+    }
+    if fit != ToolbarFit::Full {
+        menu = sort_commands(menu.label("Sort by"), options)
+            .separator()
+            .menu_with_check("Details pane", preview, Box::new(TogglePreview))
+            .separator();
+    }
+    menu = menu
+        .menu_with_enable(undo_label, Box::new(UndoOperation), undo && !busy)
+        .menu_with_enable("Redo", Box::new(RedoOperation), redo && !busy)
+        .separator()
+        .menu(
+            "Search everywhere…",
+            Box::new(super::search::SearchEverywhere),
+        )
+        .menu_with_check(
+            if recursive {
+                "Stop search"
+            } else {
+                "Search subfolders"
+            },
+            recursive,
+            Box::new(Recursive),
+        );
+    if transfers {
+        menu = menu.menu("Transfers", Box::new(ToggleTransfers));
+    }
+    menu.menu("Commands…", Box::new(OpenCommandPalette))
+        .menu("Settings…", Box::new(OpenSettings))
+        .separator()
 }

@@ -12,7 +12,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
-pub use accessibility::{ContrastColors, HighContrast, high_contrast};
+pub use accessibility::{ContrastColors, HighContrast, high_contrast, transparency_enabled};
 
 use std::{
     fs, io,

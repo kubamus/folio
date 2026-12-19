@@ -10,3 +10,7 @@ pub(super) fn high_contrast() -> HighContrast {
         HighContrast::Off
     }
 }
+
+pub(super) fn transparency_enabled() -> bool {
+    !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+}

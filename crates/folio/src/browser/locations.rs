@@ -1,4 +1,4 @@
-use super::{Browser, projection::bytes};
+use super::{Browser, projection::bytes, view::tool};
 use crate::app_state::AppState;
 use folio_core::store;
 use gpui_kit::{
@@ -7,6 +7,7 @@ use gpui_kit::{
         ActiveTheme, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
+        menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
         v_flex,
     },
@@ -83,6 +84,18 @@ fn location_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// A small group title in the sidebar. The semibold weight, not only the
+/// muted color, sets it apart from the entries.
+fn sidebar_heading(label: &'static str, cx: &App) -> Div {
+    div()
+        .mt_3()
+        .px_2()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+}
+
 impl Browser {
     pub(super) fn load_places(&mut self, cx: &mut Context<Self>) {
         let home = self.home.clone();
@@ -157,11 +170,14 @@ impl Browser {
     ) -> Button {
         let destination = path.to_owned();
         let name = SharedString::from(path.display().to_string());
+        let current = self.path() == path;
+        let selection = current.then(|| crate::selection_colors(cx));
         Button::new(SharedString::from(format!("place-{label}-{name}")))
             .ghost()
             .small()
             .w_full()
             .justify_start()
+            .h_7()
             .child(
                 h_flex()
                     .gap_2()
@@ -171,7 +187,13 @@ impl Browser {
             )
             .accessibility_label(format!("Open {}", path.display()))
             .tooltip(name)
-            .selected(self.path() == path)
+            .selected(current)
+            .when_some(selection, |button, (fill, text)| {
+                button
+                    .bg(fill)
+                    .text_color(text)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
             .on_click(
                 cx.listener(move |this, _, window, cx| this.visit(destination.clone(), window, cx)),
             )
@@ -180,12 +202,12 @@ impl Browser {
     pub(super) fn sidebar_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut sidebar = v_flex()
             .id("places")
-            .w(rems(11.))
+            .w(rems(12.))
             .flex_shrink_0()
             .h_full()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().border)
+            .when(cfg!(target_os = "macos"), |el| {
+                el.border_r_1().border_color(cx.theme().border)
+            })
             .gap_1()
             .p_2()
             .text_sm();
@@ -193,10 +215,15 @@ impl Browser {
             let button = self.location(
                 label.clone(),
                 path,
-                if path == &self.home {
-                    IconName::House
-                } else {
-                    IconName::Folder
+                match label.as_str() {
+                    "Home folder" => IconName::House,
+                    "Desktop" => IconName::Monitor,
+                    "Documents" => IconName::FileText,
+                    "Downloads" => IconName::Download,
+                    "Pictures" => IconName::Image,
+                    "Music" => IconName::Music,
+                    "Videos" => IconName::Video,
+                    _ => IconName::Folder,
                 },
                 cx,
             );
@@ -207,15 +234,33 @@ impl Browser {
             });
         }
         let pinned = self.places.pins.iter().any(|pin| pin == self.path());
-        sidebar = sidebar.child(div().h_2()).child(
-            Button::new("pin")
-                .ghost()
-                .small()
-                .justify_start()
-                .icon(Icon::new(IconName::Pin))
-                .label(if pinned { "Unpin folder" } else { "Pin folder" })
-                .on_click(cx.listener(|this, _, _, cx| this.pin(cx))),
-        );
+        sidebar = sidebar
+            .child(div().mx_2().my_1().h_px().bg(cx.theme().border))
+            .child(
+                Button::new("pin")
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    // Custom content, as in `location`, so that it aligns with
+                    // the places above and does not center.
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .w_full()
+                            .child(Icon::new(IconName::Pin).small())
+                            .child(div().flex_1().min_w_0().truncate().child(if pinned {
+                                "Unpin folder"
+                            } else {
+                                "Pin folder"
+                            })),
+                    )
+                    .accessibility_label(if pinned { "Unpin folder" } else { "Pin folder" })
+                    .on_click(cx.listener(|this, _, _, cx| this.pin(cx))),
+            );
+        if !self.places.pins.is_empty() {
+            sidebar = sidebar.child(sidebar_heading("Pinned", cx));
+        }
         for path in &self.places.pins {
             sidebar = sidebar.child(
                 div()
@@ -227,28 +272,14 @@ impl Browser {
         // Saved searches
         let smart_folders = self.smart_folders(cx);
         if !smart_folders.is_empty() {
-            sidebar = sidebar.child(
-                div()
-                    .mt_3()
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Smart folders"),
-            );
+            sidebar = sidebar.child(sidebar_heading("Smart folders", cx));
             for folder in smart_folders {
                 sidebar = sidebar.child(folder);
             }
         }
 
         // Expandable folder tree rooted at Home
-        sidebar = sidebar.child(
-            div()
-                .mt_3()
-                .px_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Folder tree"),
-        );
+        sidebar = sidebar.child(sidebar_heading("Folder tree", cx));
         sidebar = self.render_tree_node(sidebar, &self.home, 0, cx);
 
         // Recent files and folders with Clear history control
@@ -263,6 +294,7 @@ impl Browser {
                         div()
                             .flex_1()
                             .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
                             .child("Recent"),
                     )
@@ -323,14 +355,7 @@ impl Browser {
             }
         }
 
-        sidebar = sidebar.child(
-            div()
-                .mt_3()
-                .px_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Drives"),
-        );
+        sidebar = sidebar.child(sidebar_heading("Drives", cx));
         for disk in &self.places.volumes {
             let mount = disk.root.clone();
             let label = mount.display().to_string();
@@ -542,31 +567,96 @@ impl Browser {
         }));
     }
 
+    /// The path as buttons. The current folder always stays visible: the
+    /// ancestors that do not fit the pane are in a "…" menu, nearest first.
     pub(super) fn breadcrumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut trail = h_flex().id("breadcrumbs").flex_1().min_w_0().gap_1();
-        let mut ancestors: Vec<_> = self.path().ancestors().take(4).collect();
-        ancestors.reverse();
-        for path in ancestors {
+        let theme = cx.theme();
+        let (separator, border) = (theme.muted_foreground, theme.border);
+        let background = theme.background.opacity(0.62);
+        let mut trail = h_flex()
+            .id("breadcrumbs")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_1()
+            .px_2()
+            .h_8()
+            .rounded_md()
+            .when(cfg!(windows), |el| {
+                el.bg(background).border_b_1().border_color(border)
+            });
+        // Nearest folder first.
+        let ancestors: Vec<&Path> = self.path().ancestors().collect();
+        let (shown, hidden) =
+            ancestors.split_at(self.header_fit.visible_crumbs().min(ancestors.len()));
+        let chevron = || {
+            Icon::new(IconName::ChevronRight)
+                .xsmall()
+                .text_color(separator)
+        };
+        if !hidden.is_empty() {
+            trail = trail.child(self.hidden_crumbs(hidden, cx)).child(chevron());
+        }
+        for &path in shown.iter().rev() {
             let target = path.to_owned();
+            let current = path == self.path();
             let label = if path.parent().is_none() {
                 path.display().to_string()
             } else {
                 location_name(path)
             };
             let id = SharedString::from(path.display().to_string());
+            // A button never shrinks, so the shrinking is done by a wrapper
+            // around it. Every folder gives way when the trail is too short,
+            // cutting its name off with an ellipsis, so that the current
+            // folder never moves out of the trail.
             trail = trail
                 .child(
-                    Button::new(SharedString::from(format!("crumb-{id}")))
-                        .ghost()
-                        .small()
-                        .label(label)
-                        .tooltip(id)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.visit(target.clone(), window, cx)
-                        })),
+                    div()
+                        .min_w_0()
+                        .when(!current, |el| el.max_w(rems(8.)))
+                        .child(
+                            Button::new(SharedString::from(format!("crumb-{id}")))
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .accessibility_label(label.clone())
+                                .child(div().truncate().child(label))
+                                .tooltip(id)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.visit(target.clone(), window, cx)
+                                })),
+                        ),
                 )
-                .child(Icon::new(IconName::ChevronRight).xsmall());
+                .when(!current, |el| el.child(chevron()));
         }
-        trail.overflow_x_scrollbar()
+        trail
+    }
+
+    /// The "…" button in front of the trail, with the ancestors the pane has
+    /// no room to show, nearest first.
+    fn hidden_crumbs(&self, hidden: &[&Path], cx: &mut Context<Self>) -> impl IntoElement {
+        let hidden: Vec<PathBuf> = hidden.iter().map(|path| path.to_path_buf()).collect();
+        let browser = cx.entity();
+        tool("crumb-overflow", "Parent folders", IconName::Ellipsis).dropdown_menu(
+            move |menu, _, _| {
+                // A deep path can hide more ancestors than fit in the window.
+                let mut menu = menu.scrollable(true);
+                for path in &hidden {
+                    let label = if path.parent().is_none() {
+                        path.display().to_string()
+                    } else {
+                        location_name(path)
+                    };
+                    let (browser, target) = (browser.clone(), path.clone());
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        browser.update(cx, |this, cx| this.visit(target.clone(), window, cx));
+                    }));
+                }
+                menu
+            },
+        )
     }
 }

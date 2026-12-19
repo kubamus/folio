@@ -10,11 +10,12 @@ mod browser;
 mod launch;
 mod network_service;
 mod search_service;
+mod surface;
 mod updates;
 mod workspace;
 
 use gpui_kit::{
-    component::{ActiveTheme, Theme, ThemeMode},
+    component::{ActiveTheme, Theme, ThemeMode, TitleBar},
     *,
 };
 use std::{env, path::PathBuf};
@@ -71,7 +72,21 @@ gpui_kit::assets::icon_assets!(
         Network,
         Server,
         TriangleAlert,
-        Unplug
+        Settings,
+        Command,
+        Keyboard,
+        Monitor,
+        FileText,
+        Music,
+        Video,
+        FolderTree,
+        ArrowLeftRight,
+        Unplug,
+        // The window controls of the title bar.
+        WindowMinimize,
+        WindowMaximize,
+        WindowRestore,
+        WindowClose
     ]
 );
 
@@ -283,14 +298,22 @@ pub(crate) fn appearance(cx: &App) -> Appearance {
 
 pub(crate) fn apply_appearance(mode: Appearance, window: Option<&mut Window>, cx: &mut App) {
     cx.set_global(mode);
+    let mut window = window;
     match mode {
-        Appearance::System => Theme::sync_system_appearance(window, cx),
-        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
-        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+        Appearance::System => Theme::sync_system_appearance(window.as_deref_mut(), cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window.as_deref_mut(), cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window.as_deref_mut(), cx),
     }
+    // ".SystemUIFont" resolves to the platform's own interface font (Segoe UI
+    // on Windows, SF Pro on macOS) and exists on every system. A named family
+    // such as "Segoe UI Variable Text" does not exist before Windows 11.
+    Theme::update(cx, |theme| theme.font_family = ".SystemUIFont".into());
     sync_accent(cx);
     // Last, so that high contrast also replaces the accent.
     accessibility::apply_high_contrast(cx);
+    // A manual light theme over a dark system (or the reverse) needs an opaque
+    // window.
+    accessibility::update_backdrop(window, cx);
 }
 
 fn sync_accent(cx: &mut App) {
@@ -332,16 +355,101 @@ fn open_browser(home: PathBuf, path: PathBuf, cx: &mut App) {
     open_window_at(home, path, None, cx).detach();
 }
 
+/// Fill and text color of selected rows, as `(fill, text)`.
+///
+/// Windows tints the surface with the accent, as Explorer does. macOS fills
+/// with the accent itself. Either way the text color is chosen for contrast,
+/// since accents such as yellow cannot carry white text.
+fn selection_colors(cx: &App) -> (Hsla, Hsla) {
+    let theme = cx.theme();
+    if accessibility::high_contrast(cx).is_on() {
+        return (theme.primary, theme.primary_foreground);
+    }
+    let accent = theme.ring;
+    if cfg!(target_os = "macos") {
+        (accent, readable_text(accent, white()))
+    } else {
+        let fill =
+            theme
+                .background
+                .blend(accent.opacity(if theme.is_dark() { 0.38 } else { 0.20 }));
+        (fill, readable_text(fill, theme.foreground))
+    }
+}
+
+/// WCAG relative luminance of a color.
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let linear = |channel: f32| {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+/// WCAG contrast ratio between two opaque colors, from 1 to 21.
+fn contrast_ratio(first: Hsla, second: Hsla) -> f32 {
+    let (first, second) = (luminance(first), luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+/// The preferred text color when it is legible on `fill`, otherwise black or
+/// white, whichever contrasts more.
+fn readable_text(fill: Hsla, preferred: Hsla) -> Hsla {
+    const MINIMUM_CONTRAST: f32 = 4.5;
+    if contrast_ratio(fill, preferred) >= MINIMUM_CONTRAST {
+        preferred
+    } else if contrast_ratio(fill, white()) >= contrast_ratio(fill, black()) {
+        white()
+    } else {
+        black()
+    }
+}
+
+/// The window material: acrylic on Windows 11 and vibrancy on macOS (both are
+/// `Blurred`) where the system draws it and it matches the theme, otherwise an
+/// opaque window.
+fn backdrop(cx: &App) -> WindowBackgroundAppearance {
+    backdrop_for(
+        accessibility::high_contrast(cx).is_on(),
+        accessibility::material_is_legible(cx),
+    )
+}
+
+fn backdrop_for(high_contrast: bool, material_is_legible: bool) -> WindowBackgroundAppearance {
+    if high_contrast || !material_is_legible {
+        WindowBackgroundAppearance::Opaque
+    } else {
+        WindowBackgroundAppearance::Blurred
+    }
+}
+
+// Override only the root fill. Controls and popovers still resolve an opaque
+// theme background, and the layers of `surface` decide what shows the window
+// material.
+fn workspace_root(
+    workspace: Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<base::Root> {
+    cx.new(|cx| base::Root::new(workspace, window, cx).bg(transparent_black()))
+}
+
 fn new_window_options(cx: &App) -> WindowOptions {
     let rem = cx.theme().font_size;
     WindowOptions {
+        window_background: backdrop(cx),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(rem * 60., rem * 39.),
             cx,
         ))),
         window_min_size: Some(size(rem * 46., rem * 22.)),
-        ..Default::default()
+        // The tabs are in the title bar, which the app draws itself.
+        ..TitleBar::window_options()
     }
 }
 
@@ -351,8 +459,9 @@ fn open_window_from_session(
     cx: &mut App,
 ) -> Task<bool> {
     let options = new_window_options(cx);
-    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workspace::from_session(home, session, window, cx))
+    let opening = cx.open_window(options, move |window, cx| {
+        let workspace = cx.new(|cx| Workspace::from_session(home, session, window, cx));
+        workspace_root(workspace, window, cx)
     });
     cx.spawn(async move |_| match opening.await {
         Ok(_) => true,
@@ -370,14 +479,15 @@ fn open_window_at(
     cx: &mut App,
 ) -> Task<bool> {
     let options = new_window_options(cx);
-    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| {
+    let opening = cx.open_window(options, move |window, cx| {
+        let view = cx.new(|cx| {
             let workspace = Workspace::new(home, path, window, cx);
             if let Some(name) = selected {
                 workspace.reveal(name, cx);
             }
             workspace
-        })
+        });
+        workspace_root(view, window, cx)
     });
     cx.spawn(async move |_| match opening.await {
         Ok(_) => true,
@@ -390,8 +500,10 @@ fn open_window_at(
 
 #[cfg(test)]
 mod tests {
-    use super::{open_home_if_nothing_opened, parse_file_url};
-    use gpui_kit::{AppContext, TestAppContext};
+    use super::{
+        backdrop_for, contrast_ratio, open_home_if_nothing_opened, parse_file_url, readable_text,
+    };
+    use gpui_kit::{AppContext, TestAppContext, WindowBackgroundAppearance, black, hsla, white};
     use tempfile::tempdir;
 
     #[gpui_kit::test]
@@ -502,11 +614,56 @@ mod tests {
     }
 
     #[test]
+    fn the_window_material_is_blur_where_legible_and_opaque_otherwise() {
+        assert_eq!(
+            backdrop_for(false, true),
+            WindowBackgroundAppearance::Blurred
+        );
+        // Transparency off, a build without the material, or a theme that
+        // differs from the system appearance.
+        assert_eq!(
+            backdrop_for(false, false),
+            WindowBackgroundAppearance::Opaque
+        );
+        // High contrast wins over everything.
+        for legible in [false, true] {
+            assert_eq!(
+                backdrop_for(true, legible),
+                WindowBackgroundAppearance::Opaque
+            );
+        }
+    }
+
+    #[test]
     fn file_url_parsing_accepts_local_paths_and_rejects_other_schemes() {
         let root = tempdir().unwrap();
         let url = url::Url::from_directory_path(root.path()).unwrap();
         assert_eq!(parse_file_url(url.as_str()).as_deref(), Some(root.path()));
         assert!(parse_file_url("https://example.com/folder").is_none());
         assert!(parse_file_url("not a url").is_none());
+    }
+
+    #[test]
+    fn selection_text_is_legible_on_every_accent_hue() {
+        // Yellow and cyan accents are the cases where white text fails.
+        for hue in (0..360).step_by(5) {
+            for lightness in [0.3, 0.5, 0.7] {
+                let fill = hsla(hue as f32 / 360., 0.9, lightness, 1.);
+                let text = readable_text(fill, white());
+                assert!(
+                    contrast_ratio(fill, text) >= 4.5,
+                    "hue {hue} lightness {lightness} gives contrast {}",
+                    contrast_ratio(fill, text)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn readable_text_keeps_the_preferred_color_when_it_is_legible() {
+        let dark_blue = hsla(0.6, 0.8, 0.3, 1.);
+        assert_eq!(readable_text(dark_blue, white()), white());
+        let yellow = hsla(0.14, 1., 0.5, 1.);
+        assert_eq!(readable_text(yellow, white()), black());
     }
 }

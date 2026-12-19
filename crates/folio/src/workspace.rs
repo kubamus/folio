@@ -1,18 +1,16 @@
-use crate::{app_state::AppState, browser::Browser};
+use crate::{app_state::AppState, browser::Browser, surface};
 use folio_core::state::{TabSession, WindowSession};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable,
+        ActiveTheme, Icon, Selectable, Sizable, TitleBar,
         button::{Button, ButtonVariants},
-        h_flex,
-        scroll::ScrollableElement,
-        v_flex,
+        h_flex, v_flex,
     },
     prelude::FluentBuilder,
     *,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(
     folio,
@@ -26,6 +24,12 @@ actions!(
         Quit,
     ]
 );
+
+/// Height of a tab. The title bar is taller, and the tab sits at its bottom.
+const TAB_HEIGHT: Rems = rems(1.875);
+
+/// Shown in the pane of a tab that cannot close yet.
+const BUSY_TAB_NOTICE: &str = "Finish or cancel the current operation before closing this tab.";
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Workspace");
@@ -346,8 +350,26 @@ impl Workspace {
         cx.notify();
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs[self.active].is_busy(cx) {
+    fn index_of(&self, tab_id: EntityId) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.primary.entity_id() == tab_id)
+    }
+
+    /// Closes the tab at `index`, which need not be the active one. Closing
+    /// the last tab closes the window.
+    ///
+    /// A tab in the middle of an operation stays open: its pane is shown
+    /// with a notice instead, so that the refusal is not silent.
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if tab.is_busy(cx) {
+            self.activate(index, window, cx);
+            self.tabs[index]
+                .active_view()
+                .update(cx, |view, cx| view.show_notice(BUSY_TAB_NOTICE, cx));
             return;
         }
         if self.tabs.len() == 1 {
@@ -356,54 +378,219 @@ impl Workspace {
             window.remove_window();
             return;
         }
-        self.tabs.remove(self.active);
-        // Activating the next tab reports the shorter tab list.
-        self.activate(self.active.min(self.tabs.len() - 1), window, cx);
+        self.tabs.remove(index);
+        if index < self.active {
+            // The active tab moved one place towards the start.
+            self.active -= 1;
+        }
+        if index == self.active || self.active >= self.tabs.len() {
+            // The tab that was shown is gone, so its neighbor takes over.
+            // Activating it also reports the shorter tab list.
+            self.activate(self.active.min(self.tabs.len() - 1), window, cx);
+        } else {
+            self.persist_session(cx);
+            cx.notify();
+        }
     }
+
+    #[cfg(test)]
+    pub(crate) fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_tab_index(&self) -> usize {
+        self.active
+    }
+
+    /// The identity the tab at `index` is known by in element ids, for tests.
+    #[cfg(test)]
+    pub(crate) fn tab_id(&self, index: usize) -> EntityId {
+        self.tabs[index].primary.entity_id()
+    }
+
+    /// The title bar: the tabs from the start, then the new tab button, and
+    /// drag space up to the window controls. The bar has no fill of its own,
+    /// so the window material shows through.
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut strip = h_flex()
+            .id("tabs")
+            .items_end()
+            .gap_0p5()
+            .min_w_0()
+            .flex_shrink(1.)
+            .overflow_x_scroll();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            strip = strip.child(self.tab_item(index, tab, cx));
+        }
+        TitleBar::new()
+            .h_10()
+            .bg(surface::chrome_fill(cx))
+            .border_b_0()
+            .child(
+                h_flex()
+                    // Laid over the bar instead of inside its flow: the bar
+                    // grows to fit what it holds, which would push the window
+                    // controls away once the tabs outgrow the window. Out of
+                    // the flow, the tabs scroll within the bar's width.
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .items_end()
+                    .gap_1()
+                    .child(strip)
+                    .child(
+                        // Over the title bar's drag area, a control that does
+                        // not occlude it would start a window move.
+                        div()
+                            .occlude()
+                            .flex_shrink_0()
+                            .h(TAB_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .child(
+                                Button::new("new-tab")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Plus))
+                                    .accessibility_label("New tab")
+                                    .tooltip("New tab")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.duplicate_location(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    /// One tab: the folder name, a busy mark, and a close button that shows on
+    /// the active tab and while the pointer is over the tab.
+    fn tab_item(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = index == self.active;
+        let path = tab.active_view().read(cx).path().to_owned();
+        let name = folder_name(&path);
+        let title = if tab.is_busy(cx) {
+            format!("{name} …")
+        } else {
+            name.clone()
+        };
+        let tab_id = tab.primary.entity_id();
+        let hover_group = SharedString::from(format!("tab-{}", tab_id.as_u64()));
+        let hover_fill = surface::hovered_tab_fill(cx);
+        let active_fill = active.then(|| surface::active_tab_fill(cx));
+
+        div()
+            .id(("tab-slot", tab_id))
+            .group(hover_group.clone())
+            .relative()
+            .occlude()
+            .h(TAB_HEIGHT)
+            .w(rems(13.75))
+            .min_w(rems(6.25))
+            .flex_shrink(1.)
+            .rounded_tl_md()
+            .rounded_tr_md()
+            .when_some(active_fill, |slot, fill| slot.bg(fill))
+            .when(!active, |slot| {
+                slot.hover(move |style| style.bg(hover_fill))
+            })
+            // Middle click closes a tab, as in a browser.
+            .on_aux_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                if click.is_middle_click()
+                    && let Some(index) = this.index_of(tab_id)
+                {
+                    this.close_tab(index, window, cx);
+                }
+            }))
+            .child(
+                Button::new(("tab", tab_id))
+                    .ghost()
+                    .small()
+                    .selected(active)
+                    .size_full()
+                    .justify_start()
+                    .rounded_tl_md()
+                    .rounded_tr_md()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1p5()
+                            // Room for the close button.
+                            .pr_5()
+                            .child(Icon::new(IconName::Folder).small())
+                            .child(div().flex_1().min_w_0().truncate().child(title)),
+                    )
+                    .accessibility_label(name.clone())
+                    .tooltip(path.display().to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(index) = this.index_of(tab_id) {
+                            this.activate(index, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_1()
+                    .flex()
+                    .items_center()
+                    .when(!active, |close| {
+                        close
+                            .opacity(0.)
+                            .group_hover(hover_group, |style| style.opacity(1.))
+                    })
+                    .child(
+                        Button::new(("close-tab", tab_id))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Close))
+                            .accessibility_label(format!("Close tab {name}"))
+                            .tooltip("Close tab")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // The tab under the button must not be activated.
+                                cx.stop_propagation();
+                                if let Some(index) = this.index_of(tab_id) {
+                                    this.close_tab(index, window, cx);
+                                }
+                            })),
+                    ),
+            )
+    }
+}
+
+/// The name a tab shows for its folder: the last part of the path, or the
+/// whole path for a root such as `C:\`.
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut strip = h_flex().id("tabs").gap_1().min_w_0().flex_1();
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let view = tab.active_view().read(cx);
-            let path = view.path();
-            let title = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy();
-            let title = if tab.is_busy(cx) {
-                format!("{title} …")
-            } else {
-                title.into_owned()
-            };
-            strip = strip.child(
-                Button::new(("tab", tab.primary.entity_id()))
-                    .ghost()
-                    .small()
-                    .selected(self.active == index)
-                    .label(title)
-                    .max_w_48()
-                    .tooltip(path.display().to_string())
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.activate(index, window, cx)),
-                    ),
-            );
-        }
         let active_tab = &self.tabs[self.active];
         let split_open = active_tab.secondary.is_some();
         let active_pane = active_tab.active_pane;
-        let theme = cx.theme();
+        let (primary, border) = (cx.theme().primary, cx.theme().border);
         let primary_view = active_tab.primary.clone();
         let secondary_view = active_tab.secondary.clone();
 
         v_flex()
             .size_full()
+            .bg(surface::chrome_fill(cx))
             .key_context("Workspace")
             .on_action(
                 cx.listener(|this, _: &NewTab, window, cx| this.duplicate_location(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| {
+                    this.close_tab(this.active, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 this.activate((this.active + 1) % this.tabs.len(), window, cx)
             }))
@@ -418,48 +605,7 @@ impl Render for Workspace {
                 this.toggle_split_pane(window, cx)
             }))
             .on_action(cx.listener(|this, _: &SwitchPane, window, cx| this.switch_pane(window, cx)))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_1()
-                    .px_3()
-                    .py_1()
-                    .bg(theme.muted)
-                    .flex_shrink_0()
-                    .child(strip.overflow_x_scrollbar())
-                    .child(
-                        Button::new("split-pane")
-                            .ghost()
-                            .small()
-                            .selected(split_open)
-                            .icon(Icon::new(IconName::Columns3))
-                            .accessibility_label("Toggle split pane")
-                            .tooltip("Toggle split pane")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_split_pane(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("new-tab")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Plus))
-                            .accessibility_label("New tab")
-                            .tooltip("New tab")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.duplicate_location(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("close-tab")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Close))
-                            .accessibility_label("Close tab")
-                            .tooltip("Close tab")
-                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-                    ),
-            )
+            .child(self.title_bar(cx))
             .child(
                 h_flex()
                     .min_h_0()
@@ -473,7 +619,7 @@ impl Render for Workspace {
                             .flex_1()
                             .h_full()
                             .when(split_open && active_pane == 0, |el| {
-                                el.border_t_2().border_color(theme.primary)
+                                el.border_t_2().border_color(primary)
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -483,7 +629,7 @@ impl Render for Workspace {
                                     }
                                 }),
                             )
-                            .child(primary_view),
+                            .child(primary_view.cached(StyleRefinement::default().size_full())),
                     )
                     .when_some(secondary_view, |row, sec| {
                         row.child(
@@ -494,10 +640,8 @@ impl Render for Workspace {
                                 .flex_1()
                                 .h_full()
                                 .border_l_1()
-                                .border_color(theme.border)
-                                .when(active_pane == 1, |el| {
-                                    el.border_t_2().border_color(theme.primary)
-                                })
+                                .border_color(border)
+                                .when(active_pane == 1, |el| el.border_t_2().border_color(primary))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
@@ -506,7 +650,7 @@ impl Render for Workspace {
                                         }
                                     }),
                                 )
-                                .child(sec),
+                                .child(sec.cached(StyleRefinement::default().size_full())),
                         )
                     }),
             )
@@ -519,8 +663,9 @@ mod tests {
 
     use folio_core::state::SessionState;
     use gpui_kit::{
-        AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TestAppContext, WindowBounds,
-        WindowOptions, px, size, test::TestWindowExt,
+        AnyWindowHandle, App, AppContext, Bounds, Entity, Global, MouseButton, TestAppContext,
+        WindowBounds, WindowOptions, px, size,
+        test::{ClickOptions, TestQueryExt, TestWindowExt},
     };
     use tempfile::tempdir;
 
@@ -733,5 +878,235 @@ mod tests {
 
         assert!(!quit_was_called(cx));
         assert!(!saved_session(state_folder.path()).clean_shutdown);
+    }
+
+    fn new_tab_key() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "cmd-t"
+        } else {
+            "ctrl-t"
+        }
+    }
+
+    /// Opens `count` extra tabs; the last one opened is the active tab.
+    fn open_extra_tabs(window: AnyWindowHandle, count: usize, cx: &mut TestAppContext) {
+        for _ in 0..count {
+            cx.update_window(window, |_, window, cx| window.press(new_tab_key(), cx))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn the_new_tab_button_follows_the_last_tab_and_window_controls_stay_right(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempdir().unwrap();
+        let (window, _) = open_workspace(root.path(), cx).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let new_tab = window.find("new-tab").bounds();
+            assert!(
+                new_tab.right() < window.viewport_size().width / 2.,
+                "the new tab button at {new_tab:?} is not beside the tabs"
+            );
+            assert!(
+                new_tab.bottom() <= px(48.),
+                "the new tab button at {new_tab:?} is not in the title bar"
+            );
+            for id in ["split-pane", "close-tab"] {
+                assert!(window.try_find(id).is_none(), "{id} should be gone");
+            }
+            if !cfg!(target_os = "macos") {
+                // The window's own buttons are the rightmost things in the bar.
+                let close = window.find("close").bounds();
+                assert!(close.left() > new_tab.right());
+                assert!(close.right() <= window.viewport_size().width);
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn many_tabs_scroll_instead_of_pushing_the_tab_controls_off_screen(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempdir().unwrap();
+        let (window, _) = open_workspace(root.path(), cx).await;
+        open_extra_tabs(window, 14, cx);
+        cx.update_window(window, |_, window, _| {
+            let width = window.viewport_size().width;
+            let mut ids = vec!["new-tab"];
+            if !cfg!(target_os = "macos") {
+                ids.extend(["minimize", "maximize", "close"]);
+            }
+            for id in ids {
+                let bounds = window.find(id).bounds();
+                assert!(bounds.right() <= width, "{id} at {bounds:?} is off screen");
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn a_tab_is_closed_by_its_own_button_without_becoming_the_active_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempdir().unwrap();
+        let (window, workspace) = open_workspace(root.path(), cx).await;
+        open_extra_tabs(window, 2, cx);
+        let (first_tab, active_tab) = workspace.read_with(cx, |workspace, _| {
+            assert_eq!(
+                (workspace.tab_count(), workspace.active_tab_index()),
+                (3, 2)
+            );
+            (workspace.tab_id(0), workspace.tab_id(2))
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.click(("close-tab", first_tab), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.tab_count(), 2, "the clicked tab is closed");
+            assert_eq!(
+                workspace.tab_id(workspace.active_tab_index()),
+                active_tab,
+                "closing another tab leaves the active tab as it was"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn the_close_button_of_the_active_tab_hands_over_to_its_neighbor(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempdir().unwrap();
+        let (window, workspace) = open_workspace(root.path(), cx).await;
+        open_extra_tabs(window, 1, cx);
+        let (first_tab, second_tab) = workspace.read_with(cx, |workspace, _| {
+            (workspace.tab_id(0), workspace.tab_id(1))
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.click(("close-tab", second_tab), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.tab_count(), 1);
+            assert_eq!(workspace.tab_id(workspace.active_tab_index()), first_tab);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn a_middle_click_closes_a_tab(cx: &mut TestAppContext) {
+        let root = tempdir().unwrap();
+        let (window, workspace) = open_workspace(root.path(), cx).await;
+        open_extra_tabs(window, 1, cx);
+        let first_tab = workspace.read_with(cx, |workspace, _| workspace.tab_id(0));
+
+        cx.update_window(window, |_, window, cx| {
+            window.click_with_options(
+                ("tab", first_tab),
+                ClickOptions::new().with_button(MouseButton::Middle),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, _| assert_eq!(workspace.tab_count(), 1));
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_last_tab_closes_the_window(cx: &mut TestAppContext) {
+        let root = tempdir().unwrap();
+        let (window, workspace) = open_workspace(root.path(), cx).await;
+        let only_tab = workspace.read_with(cx, |workspace, _| workspace.tab_id(0));
+
+        cx.update_window(window, |_, window, cx| {
+            window.click(("close-tab", only_tab), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        assert!(
+            cx.update_window(window, |_, _, _| ()).is_err(),
+            "the window should be gone"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_busy_tab_stays_open_and_says_why(cx: &mut TestAppContext) {
+        let root = tempdir().unwrap();
+        let (window, workspace) = open_workspace(root.path(), cx).await;
+        open_extra_tabs(window, 1, cx);
+        let first_tab = workspace.read_with(cx, |workspace, _| workspace.tab_id(0));
+        workspace.update(cx, |workspace, cx| {
+            workspace.tabs[0]
+                .active_view()
+                .update(cx, |view, cx| view.start_unfinishing_operation_for_test(cx));
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.click(("close-tab", first_tab), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.tab_count(), 2, "the busy tab is not closed");
+            assert_eq!(workspace.active_tab_index(), 0, "it is shown instead");
+        });
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(
+                window.find("notice").label(),
+                Some(super::BUSY_TAB_NOTICE),
+                "the refusal is visible"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn a_split_pane_lays_out_for_its_own_width_and_not_the_windows(cx: &mut TestAppContext) {
+        let root = tempdir().unwrap();
+        let (window, _) = open_workspace(root.path(), cx).await;
+        let sort_menus = |cx: &mut TestAppContext| {
+            // The first frame measures the panes and the second draws them.
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.update_window(window, |_, window, _| {
+                window.find_all_by_label("Sort").len()
+            })
+            .unwrap()
+        };
+        // The 900 px window has room for every command in its one pane.
+        assert_eq!(sort_menus(cx), 1);
+        cx.update_window(window, |_, window, cx| {
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-\\"
+                } else {
+                    "ctrl-\\"
+                },
+                cx,
+            )
+        })
+        .unwrap();
+        // Each half is too narrow for the optional tools, though the window
+        // is not.
+        assert_eq!(sort_menus(cx), 0);
     }
 }

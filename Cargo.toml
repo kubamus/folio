@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
-# Keep debug symbols for our code without linking the entire graphics stack's symbols.
+# Dependencies (above all the GPUI renderer) are optimized even in dev builds,
+# so that scrolling and hovering are not an order of magnitude slower than in
+# release. Debug symbols are kept for our code only, without linking the
+# entire graphics stack's symbols.
 [profile.dev.package."*"]
+opt-level = 3
 debug = false

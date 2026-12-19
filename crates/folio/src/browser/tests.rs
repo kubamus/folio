@@ -2,8 +2,8 @@ use std::{fs, path::Path};
 
 use folio_core::state::{PaneSession, TabSession, WindowSession};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Focusable, Role, TestAppContext, Window,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Focusable, Pixels, Role, TestAppContext,
+    Window, WindowBounds, WindowOptions, px, size,
     test::{TestQueryExt, TestWindowExt},
 };
 use tempfile::tempdir;
@@ -12,6 +12,14 @@ use super::Browser;
 use crate::app_state::AppState;
 
 async fn open(path: &Path, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Browser>) {
+    open_with_width(path, px(800.), cx).await
+}
+
+async fn open_with_width(
+    path: &Path,
+    width: Pixels,
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<Browser>) {
     let path = path.to_path_buf();
     let result = cx
         .update(|cx| {
@@ -20,7 +28,7 @@ async fn open(path: &Path, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Default::default(),
-                    size(px(800.), px(480.)),
+                    size(width, px(480.)),
                 ))),
                 ..Default::default()
             };
@@ -224,12 +232,32 @@ async fn hidden_toggle_updates_an_existing_snapshot(cx: &mut TestAppContext) {
     });
 }
 
+const UNDO_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-z"
+} else {
+    "ctrl-z"
+};
+const REDO_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-z"
+} else {
+    "ctrl-y"
+};
+const SEARCH_SUBFOLDERS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-f"
+} else {
+    "ctrl-shift-f"
+};
+
 #[gpui_kit::test]
 async fn create_rename_undo_and_confirm_delete(cx: &mut TestAppContext) {
     let dir = tempdir().unwrap();
-    let (window, _browser) = open(dir.path(), cx).await;
+    let (window, _browser) = open_with_width(dir.path(), px(1400.), cx).await;
+    frame(cx, window, |w, cx| w.click("new-menu", cx));
     frame(cx, window, |w, cx| {
-        w.click("new-file", cx);
+        let item = w.find_by_label("File");
+        w.click(item.path().last().unwrap().clone(), cx);
+    });
+    frame(cx, window, |w, cx| {
         w.input("notes.txt", cx);
         w.press("enter", cx);
     });
@@ -243,11 +271,11 @@ async fn create_rename_undo_and_confirm_delete(cx: &mut TestAppContext) {
     frame(cx, window, |w, cx| {
         assert!(dir.path().join("renamed.txt").is_file());
         assert!(!dir.path().join("notes.txt").exists());
-        w.click("undo", cx);
+        w.press(UNDO_KEY, cx);
     });
     frame(cx, window, |w, cx| {
         assert!(dir.path().join("notes.txt").is_file());
-        w.click("redo", cx);
+        w.press(REDO_KEY, cx);
     });
     frame(cx, window, |w, cx| {
         assert!(dir.path().join("renamed.txt").is_file());
@@ -350,15 +378,15 @@ async fn recursive_search_filters_and_cancels(cx: &mut TestAppContext) {
     fs::write(child.join("found.txt"), b"1234").unwrap();
     fs::write(child.join("short.txt"), b"ab").unwrap();
     fs::write(child.join("found.png"), b"1234").unwrap();
-    let (window, browser) = open(dir.path(), cx).await;
+    let (window, browser) = open_with_width(dir.path(), px(1400.), cx).await;
     frame(cx, window, |w, cx| {
-        w.click("recursive", cx);
+        w.press(SEARCH_SUBFOLDERS_KEY, cx);
         w.input("ext:txt min:3 after:2000-01-01", cx);
     });
     frame(cx, window, |w, cx| {
         assert!(w.find_by_label("found.txt").visible());
         assert_eq!(browser.read(cx).rows.len(), 1);
-        w.click("recursive", cx);
+        w.press(SEARCH_SUBFOLDERS_KEY, cx);
     });
     frame(cx, window, |_, cx| {
         assert!(browser.read(cx).rows.is_empty());
@@ -371,6 +399,7 @@ async fn tabs_retain_independent_navigation(cx: &mut TestAppContext) {
     let dir = tempdir().unwrap();
     fs::create_dir(dir.path().join("nested")).unwrap();
     let root = dir.path().to_owned();
+    let first_tab_name = root.file_name().unwrap().to_string_lossy().into_owned();
     let (handle, _workspace) = cx
         .update(|cx| {
             gpui_kit::init(cx);
@@ -400,7 +429,9 @@ async fn tabs_retain_independent_navigation(cx: &mut TestAppContext) {
     });
     frame(cx, handle, |w, cx| {
         assert_eq!(w.find("status").label(), Some("1 item"));
-        w.click("close-tab", cx);
+        // The first tab is shown. Its own close button closes it.
+        let close = w.find_by_label(&format!("Close tab {first_tab_name}"));
+        w.click(close.path().last().unwrap().clone(), cx);
     });
     frame(cx, handle, |w, _| {
         assert_eq!(w.find("status").label(), Some("0 items"))
@@ -562,7 +593,16 @@ async fn split_pane_and_session_restore_keep_independent_paths(cx: &mut TestAppC
         })
         .await
         .unwrap();
-    frame(cx, handle, |w, cx| w.click("split-pane", cx));
+    frame(cx, handle, |w, cx| {
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-\\"
+            } else {
+                "ctrl-\\"
+            },
+            cx,
+        )
+    });
     frame(cx, handle, |w, cx| {
         w.press("down", cx);
         w.press("enter", cx);
@@ -1637,6 +1677,29 @@ fn click_label(window: &mut Window, label: &str, cx: &mut App) {
     window.click(id, cx);
 }
 
+/// Scrolls the open popup menu until the item is visible. Long menus are
+/// capped to the window and scroll, so their last items start below the fold.
+/// Returns whether the item was reached.
+fn scroll_menu_to_label(label: &str, window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+    for _ in 0..40 {
+        let mut reached = false;
+        frame(cx, window, |w, cx| {
+            reached = w.find_by_label(label).visible();
+            if !reached {
+                w.scroll(
+                    "popup-menu",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                    cx,
+                );
+            }
+        });
+        if reached {
+            return true;
+        }
+    }
+    false
+}
+
 #[gpui_kit::test]
 async fn right_click_selects_the_item_and_offers_the_system_actions(cx: &mut TestAppContext) {
     let root = tempdir().unwrap();
@@ -1650,7 +1713,7 @@ async fn right_click_selects_the_item_and_offers_the_system_actions(cx: &mut Tes
         let id = window.find_by_label("b.txt").path().last().unwrap().clone();
         window.right_click(id, cx);
     });
-    frame(cx, window, |window, cx| {
+    frame(cx, window, |window, _| {
         assert_eq!(window.find_by_label("b.txt").selected(), Some(true));
         for label in [
             "Open with…",
@@ -1662,6 +1725,9 @@ async fn right_click_selects_the_item_and_offers_the_system_actions(cx: &mut Tes
         ] {
             assert!(window.try_find_by_label(label).is_some(), "{label}");
         }
+    });
+    assert!(scroll_menu_to_label("Share…", window, cx));
+    frame(cx, window, |window, cx| {
         click_label(window, "Share…", cx);
     });
     frame(cx, window, |_, _| {});
@@ -1682,8 +1748,11 @@ async fn shift_f10_opens_the_context_menu_from_the_keyboard(cx: &mut TestAppCont
         window.press("down", cx);
         window.press("shift-f10", cx);
     });
-    frame(cx, window, |window, cx| {
+    frame(cx, window, |window, _| {
         assert!(window.try_find_by_label("More system options…").is_some());
+    });
+    assert!(scroll_menu_to_label("More system options…", window, cx));
+    frame(cx, window, |window, cx| {
         click_label(window, "More system options…", cx);
     });
     frame(cx, window, |_, _| {});
@@ -1909,4 +1978,356 @@ async fn system_places_can_be_reached_and_used_with_the_keyboard_alone(cx: &mut 
             .collect::<Vec<_>>(),
         [NativeAction::Trash]
     );
+}
+
+/// Buttons the command bar gives up first, as the pane narrows.
+const OPTIONAL_TOOLBAR_BUTTONS: [&str; 2] = ["sort-menu", "preview"];
+const CLIPBOARD_TOOLBAR_BUTTONS: [&str; 5] = ["cut", "copy", "paste", "rename", "trash"];
+/// Buttons that every toolbar keeps, at any width.
+const ESSENTIAL_TOOLBAR_BUTTONS: [&str; 3] = ["new-menu", "view-menu", "more"];
+
+/// Renders twice: the first frame measures the pane and the second draws the
+/// layout that follows from it.
+fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    frame(cx, window, |_, _| {});
+    frame(cx, window, |_, _| {});
+}
+
+fn assert_on_screen(w: &Window, ids: impl IntoIterator<Item = &'static str>) {
+    let screen = Bounds::new(Default::default(), w.viewport_size());
+    for id in ids {
+        let bounds = w.find(id).bounds();
+        assert!(
+            screen.contains(&bounds.origin) && screen.contains(&bounds.bottom_right()),
+            "{id} at {bounds:?} is outside the window {screen:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn a_wide_toolbar_shows_every_command_as_a_button(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(1400.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        for id in CLIPBOARD_TOOLBAR_BUTTONS
+            .into_iter()
+            .chain(OPTIONAL_TOOLBAR_BUTTONS)
+            .chain(ESSENTIAL_TOOLBAR_BUTTONS)
+        {
+            assert!(
+                w.try_find(id).is_some(),
+                "{id} is missing from a wide toolbar"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn the_default_window_shows_the_whole_command_bar(cx: &mut TestAppContext) {
+    // 760 px is the narrowest the window is usually used at, with the sidebar open.
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(760.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        for id in OPTIONAL_TOOLBAR_BUTTONS {
+            assert!(w.try_find(id).is_some(), "{id} is missing at 760 px");
+        }
+        assert_on_screen(w, OPTIONAL_TOOLBAR_BUTTONS);
+        assert_on_screen(w, CLIPBOARD_TOOLBAR_BUTTONS);
+        assert_on_screen(w, ESSENTIAL_TOOLBAR_BUTTONS);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_command_bar_names_new_sort_and_view_and_keeps_icon_commands_unlabeled_in_the_bar(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(1100.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        for (id, label) in [
+            ("new-menu", "New"),
+            ("sort-menu", "Sort"),
+            ("view-menu", "View"),
+        ] {
+            assert_eq!(w.find(id).label(), Some(label), "{id} has no visible name");
+        }
+        // Every icon-only command has an accessible name for screen readers and tooltips.
+        for (id, label) in [
+            ("cut", "Cut"),
+            ("copy", "Copy"),
+            ("paste", "Paste"),
+            ("rename", "Rename"),
+            ("trash", "Delete"),
+            ("more", "More actions"),
+            ("preview", "Details pane"),
+        ] {
+            assert_eq!(w.find(id).label(), Some(label));
+        }
+        // The old unlabeled mystery icons are gone from the bar.
+        for id in [
+            "sidebar",
+            "recursive",
+            "search-everywhere",
+            "palette-btn",
+            "settings-btn",
+            "split-pane",
+            "transfers-btn",
+        ] {
+            assert!(w.try_find(id).is_none(), "{id} should not be in the bar");
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn the_command_bar_and_navigation_row_are_two_rows_of_about_forty_pixels(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(1100.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        let navigation = w.find("breadcrumbs").bounds();
+        let commands = w.find("new-menu").bounds();
+        // Two rows of 40 px stacked: their centers are 40 px apart.
+        let distance = commands.center().y - navigation.center().y;
+        assert!(
+            (distance - px(40.)).abs() <= px(4.),
+            "the rows' centers are {distance:?} apart"
+        );
+        assert!(
+            commands.bottom() <= px(84.),
+            "the command bar ends at {:?}",
+            commands.bottom()
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn the_reduced_toolbar_fits_at_the_narrowest_width_that_still_uses_it(
+    cx: &mut TestAppContext,
+) {
+    use super::pane_fit::{SIDEBAR_REMS, ToolbarFit};
+    // Just above the threshold, with the sidebar open.
+    let width = px(16. * (SIDEBAR_REMS + 25.1));
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), width, cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        assert_eq!(ToolbarFit::for_width(25.1), ToolbarFit::Reduced);
+        assert!(w.try_find("cut").is_some(), "the clipboard buttons stay");
+        for id in OPTIONAL_TOOLBAR_BUTTONS {
+            assert!(w.try_find(id).is_none(), "{id} should be in the More menu");
+        }
+        assert_on_screen(w, CLIPBOARD_TOOLBAR_BUTTONS);
+        assert_on_screen(w, ESSENTIAL_TOOLBAR_BUTTONS);
+    });
+}
+
+#[gpui_kit::test]
+async fn a_minimal_toolbar_keeps_the_essentials_visible_and_moves_the_rest_to_more(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(560.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        for id in CLIPBOARD_TOOLBAR_BUTTONS
+            .into_iter()
+            .chain(OPTIONAL_TOOLBAR_BUTTONS)
+        {
+            assert!(w.try_find(id).is_none(), "{id} should be in the More menu");
+        }
+        assert_on_screen(w, ESSENTIAL_TOOLBAR_BUTTONS);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_more_menu_reaches_the_commands_a_reduced_toolbar_hides(cx: &mut TestAppContext) {
+    use super::pane_fit::SIDEBAR_REMS;
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(16. * (SIDEBAR_REMS + 30.)), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, cx| w.click("more", cx));
+    frame(cx, window, |w, _| {
+        for label in [
+            "Redo",
+            "Search everywhere…",
+            "Search subfolders",
+            "Commands…",
+            "Settings…",
+            "Details pane",
+            "Descending",
+        ] {
+            assert!(
+                w.try_find_by_label(label).is_some(),
+                "{label} is not in the More menu"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn a_long_more_menu_scrolls_to_its_last_items_inside_the_window(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    // A minimal toolbar adds the most commands to More, in a short window.
+    let (window, _) = open_with_width(root.path(), px(560.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, cx| w.click("more", cx));
+    let mut reached = false;
+    for _ in 0..40 {
+        frame(cx, window, |w, cx| {
+            let screen = Bounds::new(Default::default(), w.viewport_size());
+            let properties = w.find_by_label("Properties").bounds();
+            reached =
+                screen.contains(&properties.origin) && screen.contains(&properties.bottom_right());
+            if !reached {
+                w.scroll(
+                    "popup-menu",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                    cx,
+                );
+            }
+        });
+        if reached {
+            break;
+        }
+    }
+    assert!(
+        reached,
+        "Properties in the More menu never scrolls into the window"
+    );
+}
+
+#[gpui_kit::test]
+async fn the_more_menu_reaches_the_clipboard_commands_a_minimal_toolbar_hides(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(560.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, cx| w.click("more", cx));
+    frame(cx, window, |w, _| {
+        for label in ["Cut", "Copy", "Paste", "Rename", "Move to trash", "Redo"] {
+            assert!(
+                w.try_find_by_label(label).is_some(),
+                "{label} is not in the More menu"
+            );
+        }
+    });
+}
+
+fn deep_folder(root: &Path) -> std::path::PathBuf {
+    let folder = root
+        .join("projects-with-a-long-name")
+        .join("quarterly-reports-and-summaries")
+        .join("final-versions-for-review")
+        .join("sample");
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+async fn assert_trail_keeps_the_current_folder_in_view(width: f32, cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let folder = deep_folder(root.path());
+    let (window, _) = open_with_width(&folder, px(width), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        let trail = w.find("breadcrumbs").bounds();
+        let current = w.find(format!("crumb-{}", folder.display())).bounds();
+        assert!(
+            trail.contains(&current.origin) && trail.contains(&current.bottom_right()),
+            "the current folder at {current:?} is outside the trail {trail:?} at {width}px"
+        );
+        assert!(
+            current.size.width >= px(48.),
+            "the current folder is squeezed to {current:?} at {width}px"
+        );
+        assert!(
+            w.try_find("crumb-overflow").is_some(),
+            "the ancestors that do not fit have no menu at {width}px"
+        );
+        assert_on_screen(w, ["edit-location", "refresh", "filter"]);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_trail_keeps_the_current_folder_at_the_default_window_width(cx: &mut TestAppContext) {
+    assert_trail_keeps_the_current_folder_in_view(760., cx).await;
+}
+
+#[gpui_kit::test]
+async fn the_trail_keeps_the_current_folder_in_a_narrow_pane(cx: &mut TestAppContext) {
+    assert_trail_keeps_the_current_folder_in_view(420., cx).await;
+}
+
+#[gpui_kit::test]
+async fn narrow_panes_leave_room_for_files_until_the_sidebar_is_requested(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(372.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, cx| {
+        assert!(w.try_find("pin").is_none());
+        assert_on_screen(w, ESSENTIAL_TOOLBAR_BUTTONS);
+        // The View menu lists the command too, but at this height its item
+        // is below the menu's visible part.
+        w.dispatch_action(Box::new(super::controls::ToggleSidebar), cx);
+    });
+    frame(cx, window, |w, _| assert_on_screen(w, ["pin"]));
+}
+
+#[gpui_kit::test]
+async fn a_narrow_pane_moves_the_filter_to_its_own_row_below_the_trail(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(420.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, _| {
+        let trail = w.find("breadcrumbs").bounds();
+        let filter = w.find("filter").bounds();
+        assert!(
+            filter.top() >= trail.bottom(),
+            "{filter:?} overlaps {trail:?}"
+        );
+        assert_on_screen(w, ["filter", "edit-location", "refresh", "home"]);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_hidden_ancestors_are_one_click_away_in_the_trail_menu(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let folder = deep_folder(root.path());
+    let (window, browser) = open_with_width(&folder, px(420.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, cx| w.click("crumb-overflow", cx));
+    let parent = folder.parent().unwrap().to_owned();
+    frame(cx, window, |w, cx| {
+        let item = w.find_by_label(parent.file_name().unwrap().to_str().unwrap());
+        w.click(item.path().last().unwrap().clone(), cx);
+    });
+    frame(cx, window, |_, cx| {
+        assert_eq!(browser.read(cx).history.path(), parent);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_more_menu_offers_to_stop_an_active_subfolder_search(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, _) = open_with_width(root.path(), px(1400.), cx).await;
+    settle(cx, window);
+    frame(cx, window, |w, cx| {
+        w.click("more", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(w.try_find_by_label("Search subfolders").is_some());
+        // Escape closes the menu before the shortcut starts the search.
+        w.press("escape", cx);
+        w.press(SEARCH_SUBFOLDERS_KEY, cx);
+    });
+    frame(cx, window, |w, cx| w.click("more", cx));
+    frame(cx, window, |w, _| {
+        assert!(w.try_find_by_label("Stop search").is_some());
+        assert!(w.try_find_by_label("Search subfolders").is_none());
+    });
 }

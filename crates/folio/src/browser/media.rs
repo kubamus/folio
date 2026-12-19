@@ -615,7 +615,7 @@ impl Browser {
                     media.details.insert(id, detail);
                 }
                 media.loading = None;
-                cx.notify();
+                this.notify_listing(cx);
             });
         }));
     }
@@ -1112,6 +1112,13 @@ impl Browser {
     pub(super) fn preview_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = v_flex()
             .id("preview-panel")
+            .bg(
+                if crate::backdrop(cx) == WindowBackgroundAppearance::Opaque {
+                    cx.theme().background
+                } else {
+                    cx.theme().background.opacity(0.84)
+                },
+            )
             .w_72()
             .h_full()
             .border_l_1()
@@ -1182,7 +1189,7 @@ impl Browser {
                 .id("quick-look-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(theme.background.opacity(0.82))
+                .bg(theme.background.opacity(0.48))
                 .flex()
                 .items_center()
                 .justify_center()

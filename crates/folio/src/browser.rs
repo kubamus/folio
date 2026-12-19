@@ -2,10 +2,12 @@ mod cloud;
 mod commands;
 mod controls;
 mod finder;
+mod folder_contents;
 mod locations;
 mod media;
 mod native;
 mod network;
+mod pane_fit;
 mod phase2;
 #[cfg(feature = "native-benchmark")]
 pub(crate) mod probe;
@@ -67,6 +69,8 @@ pub(crate) struct Browser {
     focus: FocusHandle,
     sidebar_start: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The listing, which is drawn as a view of its own. Created on first render.
+    contents: Option<Entity<folder_contents::FolderContents>>,
     directory: Arc<Directory>,
     rows: Arc<Vec<usize>>,
     cursor: Option<usize>,
@@ -86,6 +90,12 @@ pub(crate) struct Browser {
     phase2: phase2::Phase2State,
     recursive: bool,
     sidebar: bool,
+    narrow_sidebar: bool,
+    /// This pane's width after layout, `None` before the first one.
+    pane_width: Option<Pixels>,
+    /// What the command bar and the navigation row show at the pane's width.
+    toolbar_fit: pane_fit::ToolbarFit,
+    header_fit: pane_fit::HeaderFit,
     address_open: bool,
     completion: Option<Task<()>>,
     suggestion: Option<PathBuf>,
@@ -130,7 +140,13 @@ impl Browser {
             }
         }
         self.focus.focus(window, cx);
-        window.set_window_title(&format!("{} — Folio", self.history.path().display()));
+        self.set_window_title_to_current_folder(window);
+        cx.notify();
+    }
+
+    /// Shows `message` in this pane's notice bar until it is dismissed.
+    pub(crate) fn show_notice(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.notice = Some(message.to_owned());
         cx.notify();
     }
 
@@ -187,7 +203,7 @@ impl Browser {
         AppState::ensure(cx);
         Self::probe_native_actions(cx);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this folder"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter folder"));
         let (search_inputs, search_subscriptions) = search::SettingsInputs::new(window, cx);
         let (finder, finder_subscription) = finder::FinderState::new(window, cx);
         let mut subscriptions = vec![
@@ -250,6 +266,7 @@ impl Browser {
             focus: cx.focus_handle().tab_stop(true),
             sidebar_start: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::default(),
+            contents: None,
             directory: Arc::default(),
             rows: Arc::default(),
             cursor: None,
@@ -269,6 +286,10 @@ impl Browser {
             phase2: Default::default(),
             recursive: false,
             sidebar: true,
+            narrow_sidebar: false,
+            pane_width: None,
+            toolbar_fit: Default::default(),
+            header_fit: Default::default(),
             address_open: false,
             completion: None,
             suggestion: None,

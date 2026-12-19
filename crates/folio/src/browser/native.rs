@@ -201,9 +201,10 @@ fn context_menu(menu: PopupMenu, focus: FocusHandle, facts: &MenuFacts) -> Popup
     use super::view::OpenSelected;
     let editable = !facts.busy && !facts.in_archive;
     let one_item = facts.selected == 1 && !facts.in_archive;
-    let mut menu =
-        menu.action_context(focus)
-            .menu_with_enable("Open", Box::new(OpenSelected), one_item);
+    let mut menu = menu
+        .action_context(focus)
+        .scrollable(true)
+        .menu_with_enable("Open", Box::new(OpenSelected), one_item);
     if facts.offers(NativeAction::OpenWith) {
         menu = menu.menu_with_enable("Open with…", Box::new(NativeOpenWith), facts.single_file);
     }

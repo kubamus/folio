@@ -1,7 +1,11 @@
 //! High contrast on Windows: the flag from `SystemParametersInfo` and the
-//! system colors that the active theme defines.
+//! system colors that the active theme defines. Also whether Mica can draw.
 
 use super::{ContrastColors, HighContrast};
+use windows::{
+    Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+    core::w,
+};
 use windows_sys::Win32::{
     Graphics::Gdi::{
         COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT,
@@ -40,6 +44,36 @@ fn high_contrast_theme_is_on() -> bool {
         )
     };
     read != 0 && settings.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+/// The first Windows build with `DWMWA_SYSTEMBACKDROP_TYPE`. GPUI silently
+/// skips Mica Alt before it, which would leave a window background unpainted.
+const FIRST_BUILD_WITH_MICA_ALT: u32 = 22621;
+
+/// Mica needs Windows 11 22H2 and the "Transparency effects" setting, which
+/// Windows stores as `EnableTransparency` (absent means on).
+pub(super) fn transparency_enabled() -> bool {
+    windows_version::OsVersion::current().build >= FIRST_BUILD_WITH_MICA_ALT
+        && transparency_effects_setting().unwrap_or(true)
+}
+
+fn transparency_effects_setting() -> Option<bool> {
+    let mut value = 0_u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `RegGetValueW` writes at most `size` bytes into `value`, a
+    // `u32` that outlives the call, and restricted to REG_DWORD values.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok().then_some(value != 0)
 }
 
 /// Builds the palette from a lookup of Windows system colors. Taking the
