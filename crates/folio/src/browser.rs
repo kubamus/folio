@@ -1,11 +1,14 @@
+mod cloud;
 mod commands;
 mod controls;
 mod locations;
 mod media;
+mod network;
 mod phase2;
 #[cfg(feature = "native-benchmark")]
 pub(crate) mod probe;
 mod projection;
+mod search;
 mod selection;
 mod syntax;
 #[cfg(test)]
@@ -70,6 +73,11 @@ pub(crate) struct Browser {
     media: media::Media,
     commands: commands::Commands,
     archive_view: Option<phase2::ArchiveView>,
+    network: network::LocationHealth,
+    network_task: Option<Task<()>>,
+    downloads: Option<cloud::DownloadJob>,
+    search_inputs: search::SettingsInputs,
+    search: Option<search::SearchPanel>,
     folder_sizes: HashMap<PathBuf, String>,
     phase2: phase2::Phase2State,
     recursive: bool,
@@ -176,7 +184,8 @@ impl Browser {
         AppState::ensure(cx);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this folder"));
-        let subscriptions = vec![
+        let (search_inputs, search_subscriptions) = search::SettingsInputs::new(window, cx);
+        let mut subscriptions = vec![
             cx.on_release(|this, cx| {
                 this.media.release(cx);
                 let directory = std::mem::take(&mut this.directory);
@@ -223,6 +232,7 @@ impl Browser {
                 },
             ),
         ];
+        subscriptions.extend(search_subscriptions);
         Self {
             #[cfg(feature = "native-benchmark")]
             probe: probe::Probe::from_environment(),
@@ -242,6 +252,11 @@ impl Browser {
             media: Default::default(),
             commands: Default::default(),
             archive_view: None,
+            network: Default::default(),
+            network_task: None,
+            downloads: None,
+            search_inputs,
+            search: None,
             folder_sizes: phase2::folder_size_cache(),
             phase2: Default::default(),
             recursive: false,
@@ -418,6 +433,7 @@ impl Browser {
         }
 
         self.start_scan(self.history.path().to_owned(), cx);
+        self.watch_scan_for_slowness(cx);
         cx.notify();
     }
 
@@ -451,23 +467,27 @@ impl Browser {
                     .await;
                 match batch {
                     Ok((directory, next)) => {
+                        let finished = next.is_none();
                         if this
                             .update(cx, |this, cx| {
                                 this.directory = directory;
+                                if finished {
+                                    this.scan_succeeded();
+                                }
                                 this.filter_rows(cx);
                             })
                             .is_err()
                         {
                             return;
                         }
-                        if next.is_none() {
+                        if finished {
                             return;
                         }
                         reader = next;
                     }
                     Err(error) => {
                         let _ = this.update(cx, |this, cx| {
-                            this.error = Some(format!("Couldn’t read this folder. {error}"));
+                            this.scan_failed(&error, cx);
                             cx.notify();
                         });
                         return;

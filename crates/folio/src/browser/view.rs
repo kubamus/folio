@@ -47,6 +47,7 @@ actions!(
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::controls::bind_keys(cx);
+    super::search::bind_keys(cx);
     let list = Some("FileList");
     let browser = Some("Folio");
     let mac = cfg!(target_os = "macos");
@@ -215,6 +216,7 @@ impl Browser {
                 .unwrap_or(entry.file_name())
         };
         let name = SharedString::from(name.to_string_lossy().into_owned());
+        let cloud_indicator = self.cloud_indicator(id, &name, cx);
         let kind = type_name(entry);
         let theme = cx.theme();
         let hover = theme.muted;
@@ -317,6 +319,9 @@ impl Browser {
                     .when(!grid, |label| label.flex_1())
                     .child(label),
             )
+            .when_some(cloud_indicator.filter(|_| !grid), |row, indicator| {
+                row.child(indicator)
+            })
             .when_some(
                 detail.and_then(|d| d.link_target.clone()).filter(|_| !grid),
                 |row, target| {
@@ -481,13 +486,26 @@ impl Browser {
             } else {
                 "This folder is empty."
             };
+            let failed = self.error.is_some() && self.directory.is_empty();
             panel = panel.child(
-                h_flex()
+                v_flex()
                     .size_full()
+                    .items_center()
                     .justify_center()
+                    .gap_2()
                     .p_4()
                     .text_color(cx.theme().muted_foreground)
-                    .child(message.to_owned()),
+                    .child(message.to_owned())
+                    .when(failed, |column| {
+                        column.child(
+                            Button::new("retry-folder")
+                                .outline()
+                                .small()
+                                .icon(Icon::new(IconName::RefreshCw))
+                                .label("Try again")
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_folder_now(cx))),
+                        )
+                    }),
             );
         } else {
             let columns = self.columns;
@@ -690,10 +708,16 @@ impl Render for Browser {
                     || this.phase2.bulk_rename.take().is_some()
                     || this.phase2.archive_password.take().is_some()
                     || this.phase2.settings_open
+                    || this.phase2.connect_dialog.take().is_some()
                 {
                     this.phase2.settings_open = false;
+                    this.search_inputs.cancel_location_check();
                     this.focus.focus(window, cx);
                     cx.notify();
+                    return;
+                }
+                if this.search.is_some() {
+                    this.close_search(window, cx);
                     return;
                 }
                 if this.commands.is_confirming()
@@ -720,7 +744,9 @@ impl Render for Browser {
                 }
                 cx.notify();
             }));
-        let main_content = if let Some(archive_el) = self.archive_virtual_list(cx) {
+        let main_content = if let Some(search_el) = self.search_view(cx) {
+            search_el
+        } else if let Some(archive_el) = self.archive_virtual_list(cx) {
             archive_el
         } else {
             match self.options.layout {
@@ -752,7 +778,8 @@ impl Render for Browser {
                     .into_any_element(),
             }
         };
-        self.install_actions(root, cx)
+        let root = self.install_actions(root, cx);
+        self.search_actions(root, cx)
             .relative()
             .children(self.state_notices_banner(cx))
             .children(self.recovery_banner(cx))
@@ -773,6 +800,8 @@ impl Render for Browser {
             )
             .child(self.tools(cx))
             .children(self.folder_size_banner(cx))
+            .children(self.download_banner(cx))
+            .children(self.network_banner(cx))
             .children(self.transfers_panel(cx))
             .children(self.command_panel(cx))
             .when_some(self.notice.clone(), |panel, notice| {

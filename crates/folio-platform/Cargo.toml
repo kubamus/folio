@@ -8,18 +8,23 @@ publish.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
+    "Win32_NetworkManagement_WNet", "Win32_NetworkManagement_NetManagement",
+    "Win32_Storage_CloudFilters",
 ] }
 windows = { version = "0.62", features = [
     "Data_Pdf","Storage_Streams","Foundation","Win32_System_WinRT",
     "Win32_System_Com","Win32_System_Ole","Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell","Win32_UI_Shell_Common",
+    "Storage_Provider","Foundation_Collections",
 ] }
 trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded"] }
 clipboard-win = { version = "5.5", features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSFileManager", "NSURL", "NSString"] }
+objc2-foundation = { version = "0.3", features = [
+    "NSFileManager", "NSURL", "NSString", "NSError", "NSArray", "NSDictionary", "NSValue",
+] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSImage",
     "NSColor", "NSColorSpace", "objc2-core-foundation",

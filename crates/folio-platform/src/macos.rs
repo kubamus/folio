@@ -11,6 +11,19 @@ use std::{
     sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
 };
 
+mod cloud;
+mod native_search;
+mod network;
+pub(crate) use cloud::classify_cloud_code;
+pub use cloud::{
+    cloud_free_space, cloud_keep_on_device, cloud_start_download, cloud_state, sync_roots,
+};
+pub use native_search::{native_coverage, native_search};
+pub(crate) use network::classify_network_code;
+pub use network::{
+    connect_share, disconnect_share, discover_servers, is_network_path, list_shares,
+};
+
 #[derive(Clone, Debug)]
 pub struct Recycled {
     original: PathBuf,

@@ -278,11 +278,24 @@ pub fn encode_document<T: Document>(document: &T) -> io::Result<Vec<u8>> {
 /// content, never a partial file. The temporary file is created beside the
 /// target (same volume) and removed automatically if any step fails.
 pub fn write_atomic(folder: &Path, file_name: &str, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(folder, file_name, |file| file.write_all(bytes))
+}
+
+/// [`write_atomic`] for content that is produced while it is written, so a
+/// large file never has to exist in memory as a whole.
+pub fn write_atomic_with(
+    folder: &Path,
+    file_name: &str,
+    write: impl FnOnce(&mut io::BufWriter<&fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
     fs::create_dir_all(folder)?;
-    let mut temp = tempfile::Builder::new()
+    let temp = tempfile::Builder::new()
         .prefix(TEMP_FILE_PREFIX)
         .tempfile_in(folder)?;
-    temp.write_all(bytes)?;
+    let mut writer = io::BufWriter::with_capacity(256 * 1024, temp.as_file());
+    write(&mut writer)?;
+    writer.flush()?;
+    drop(writer);
     temp.as_file().sync_all()?;
     temp.persist(folder.join(file_name))
         .map_err(|error| error.error)?;

@@ -86,7 +86,7 @@ The Phase 1 checklist in [ROADMAP.md](ROADMAP.md#phase-1--core-file-manager-mvp)
 |---|---|---|
 | Browsing | Independent tabs and windows, history, editable paths, breadcrumbs, completion, pins, volume capacity, list, details, grid, keyboard and range selection | Tab reactivation rescans. Only the four nearest path components are shown. External drive ejection, multi-monitor scaling and assistive technology coverage remain incomplete. |
 | Files | Create, copy, move, duplicate, rename, recycle, supported restore, permanent delete, conflict choices, progress, cancellation, clipboard and drag adapters | Folder merging and link-tree copies are refused. The last 32 reversible batches live in each tab. A durable recovery journal is absent. An earlier cross-process drop failed before the latest Windows handoff change. The Shell-format test passes, but the revised delivery path was not exercised end to end. |
-| Discovery | Filename and extension search, recursion, type, size and date filters, lazy icons, thumbnails, text, image and first-page PDF previews | No content index, full-text search or archive browser. Grid thumbnails stop at 8 MiB inputs, text at 64 KiB, and image/PDF previews at 64 MiB inputs. |
+| Discovery | Filename and extension search, recursion, type, size and date filters, lazy icons, thumbnails, text, image and first-page PDF previews | No archive browser. Content search is on demand with no index. Grid thumbnails stop at 8 MiB inputs, text at 64 KiB, and image/PDF previews at 64 MiB inputs. |
 | Integration | Windows and macOS platform adapters, associated applications, themes, file watching and OS trash | The project targets Windows and macOS. Full ACL, cloud placeholder, physical removable media and cross-volume behavior remain unverified. |
 
 **Architecture and size**
@@ -238,3 +238,34 @@ Raw JSON outputs: [macos-smoke.json](benchmarks/audit/macos-smoke.json), [macos-
 | `preview.open` (includes 80 ms delay) | 116.688 ms | 116.669 ms | n=1 |
 | `resources.idle_cpu` | 0.009 % | 0.003 % | n=1 |
 | `resources.idle_bytes` | 326.815 MB | 362.451 MB | n=1 |
+
+---
+
+### Windows search and indexing (Phase 3)
+
+Measured on the development machine, not a clean reference host: the working tree was uncommitted (`dirty: true`), the OS cache state is unknown, and only 7 samples follow one warm-up, so the numbers are descriptive. Rerun on a macOS reference host before drawing conclusions about it.
+
+| Item | Configuration |
+|---|---|
+| CPU | Intel Core i9-10900K · 20 logical processors |
+| RAM | 32 GiB |
+| Operating system | Windows 11 Pro · x86_64 |
+| Dataset | 20,000 files in 200 folders, 5 extensions (`txt`, `md`, `pdf`, `png`, `rs`), tiny contents |
+| Command | `cargo perf run --scenario search.index` and `--scenario search.content`, 1 warm-up, n=7 |
+
+Raw JSON outputs: [windows-search-index.json](benchmarks/audit/windows-search-index.json), [windows-search-content.json](benchmarks/audit/windows-search-content.json).
+
+| Metric | Median (ms) | Max (ms) |
+|---|---:|---:|
+| Build the index (`index_build`, scan of 20,000 entries) | 43.80 | 44.62 |
+| Reconcile an unchanged index (`reconcile_unchanged`) | 10.70 | 11.11 |
+| Name query for one file (`name`) | 1.07 | 1.93 |
+| Name query matching every file (`name_common`, 500 verified hits) | 58.30 | 67.82 |
+| Filter query `ext:pdf min:1b` (`filter`) | 36.74 | 42.94 |
+| Fuzzy query (`fuzzy`) | 8.25 | 14.75 |
+| Regular expression (`regex`) | 1.52 | 2.29 |
+| Same name query, folder not indexed, read directly (`live_scan`) | 41.92 | 44.00 |
+| Content search, first result (`search.content_first_ns`) | 269.66 | 277.31 |
+| Content search, completion (`search.content_complete_ns`) | 516.83 | 530.75 |
+
+The content workload scans the tree and reads supported files on demand. The first matching file appears before all files have been checked. The table uses a repeat run after the workspace builds finished. During concurrent builds, median completion took 964 ms for content search and 76 ms for indexing. These small samples describe this machine only.

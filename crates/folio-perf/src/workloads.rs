@@ -12,7 +12,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use crate::{Result, report::Run};
 use std::io::BufRead;
 
-type Samples = BTreeMap<String, Vec<u64>>;
+pub(super) type Samples = BTreeMap<String, Vec<u64>>;
 
 pub(super) fn run(
     root: &Path,
@@ -32,9 +32,13 @@ pub(super) fn run(
         scenario,
         "archive.browse" | "archive.extract" | "workflow.bulk"
     );
+    let search = matches!(scenario, "search.index" | "search.content");
     let app = if desktop {
         prepare_browser(&directory, entries)?;
         Some(build_browser()?)
+    } else if search {
+        crate::search::prepare(&directory, entries)?;
+        None
     } else if phase2_core {
         prepare_phase2(&directory, entries)?;
         None
@@ -45,6 +49,8 @@ pub(super) fn run(
     for iteration in 0..warmups + repetitions {
         let samples = if let Some(app) = &app {
             measure_browser(app, &directory, entries, scenario == "concurrent.io")?
+        } else if search {
+            crate::search::workload(&directory, scenario, entries)?
         } else if phase2_core {
             phase2_workload(&directory, scenario)?
         } else {

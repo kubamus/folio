@@ -9,7 +9,7 @@ use folio_core::state::ToolbarItem;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         menu::DropdownMenu,
@@ -78,6 +78,10 @@ actions!(
         ThemeSystem,
         ThemeLight,
         ThemeDark,
+        CloudDownload,
+        CloudKeep,
+        CloudFree,
+        ConnectToServer,
     ]
 );
 
@@ -198,6 +202,9 @@ pub(crate) fn set_menus(cx: &mut App) {
             MenuItem::action("Parent Folder", ParentFolder),
             MenuItem::action("Home", HomeFolder),
             MenuItem::action("Refresh", Refresh),
+            MenuItem::separator(),
+            MenuItem::action("Search Everywhere…", super::search::SearchEverywhere),
+            MenuItem::action("Connect to Server…", ConnectToServer),
         ]),
         Menu::new("View").items([
             MenuItem::action("List", ListView),
@@ -362,6 +369,14 @@ impl Browser {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Recursive, w, cx| this.recursive_search(w, cx)))
+            .on_action(cx.listener(|this, _: &CloudDownload, _, cx| this.download_selected(cx)))
+            .on_action(cx.listener(|this, _: &CloudKeep, _, cx| this.set_cloud_retention(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloudFree, _, cx| this.set_cloud_retention(false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| {
+                this.open_connect_dialog(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenSystem, _, cx| {
                 if let Some(id) = this.selected_id() {
                     cx.open_with_system(&this.path().join(this.directory.entry(id).name()));
@@ -597,6 +612,22 @@ impl Browser {
                             )
                             .separator()
                             .menu_with_enable(
+                                "Download (online-only files)",
+                                Box::new(CloudDownload),
+                                selected > 0 && !busy,
+                            )
+                            .menu_with_enable(
+                                "Always keep on this device",
+                                Box::new(CloudKeep),
+                                cfg!(windows) && selected > 0 && !busy,
+                            )
+                            .menu_with_enable(
+                                "Free up space",
+                                Box::new(CloudFree),
+                                selected > 0 && !busy,
+                            )
+                            .separator()
+                            .menu_with_enable(
                                 "Compress to ZIP",
                                 Box::new(CompressZip),
                                 selected > 0 && !busy,
@@ -676,6 +707,18 @@ impl Browser {
                         })),
                 )
             })
+            .child(
+                Button::new("search-everywhere")
+                    .ghost()
+                    .small()
+                    .selected(self.search.is_some())
+                    .icon(Icon::new(IconName::FolderSearch))
+                    .label("Search")
+                    .tooltip("Search everywhere")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_search(None, window, cx)),
+                    ),
+            )
             .child(
                 Button::new("recursive")
                     .ghost()

@@ -30,7 +30,9 @@ use std::{
 use async_channel::{Receiver, Sender};
 use folio_core::{
     journal::{Journal, JournalBatch},
+    network::Connections,
     queue::TransferQueue,
+    search::SavedSearches,
     state::{
         FolderPreferences, FolderPreferencesStore, RecentHistory, SessionState, Settings,
         WindowSession,
@@ -52,6 +54,8 @@ pub(crate) enum StateFile {
     Recent,
     Session,
     Journal,
+    SavedSearches,
+    Connections,
 }
 
 impl StateFile {
@@ -62,6 +66,8 @@ impl StateFile {
             Self::Recent => RecentHistory::FILE_NAME,
             Self::Session => SessionState::FILE_NAME,
             Self::Journal => Journal::FILE_NAME,
+            Self::SavedSearches => SavedSearches::FILE_NAME,
+            Self::Connections => Connections::FILE_NAME,
         }
     }
 
@@ -72,6 +78,8 @@ impl StateFile {
             Self::Recent => RecentHistory::DESCRIPTION,
             Self::Session => SessionState::DESCRIPTION,
             Self::Journal => Journal::DESCRIPTION,
+            Self::SavedSearches => SavedSearches::DESCRIPTION,
+            Self::Connections => Connections::DESCRIPTION,
         }
     }
 
@@ -81,7 +89,9 @@ impl StateFile {
     /// journal are rare, deliberate changes and are written right away.
     fn debounce(self) -> Duration {
         match self {
-            Self::Settings | Self::Journal => Duration::ZERO,
+            Self::Settings | Self::Journal | Self::SavedSearches | Self::Connections => {
+                Duration::ZERO
+            }
             Self::FolderPreferences | Self::Recent => Duration::from_millis(500),
             Self::Session => Duration::from_millis(1000),
         }
@@ -96,6 +106,8 @@ pub(crate) struct LoadedState {
     recent: RecentHistory,
     journal: Journal,
     session: SessionState,
+    saved_searches: SavedSearches,
+    connections: Connections,
     /// Files this process must not write: newer or unreadable on disk.
     read_only_files: HashSet<StateFile>,
     notices: Vec<String>,
@@ -111,6 +123,8 @@ impl LoadedState {
             recent: RecentHistory::default(),
             journal: Journal::default(),
             session: SessionState::default(),
+            saved_searches: SavedSearches::default(),
+            connections: Connections::default(),
             read_only_files: HashSet::new(),
             notices: Vec::new(),
         }
@@ -145,6 +159,18 @@ impl LoadedState {
                 store::load_document::<SessionState>(&folder),
             )
             .sanitized();
+        loaded.saved_searches = loaded
+            .take(
+                StateFile::SavedSearches,
+                store::load_document::<SavedSearches>(&folder),
+            )
+            .normalized();
+        loaded.connections = loaded
+            .take(
+                StateFile::Connections,
+                store::load_document::<Connections>(&folder),
+            )
+            .normalized();
         loaded.folder = Some(folder);
         loaded
     }
@@ -196,6 +222,8 @@ pub(crate) struct AppState {
     pub folder_prefs: FolderPreferencesStore,
     pub recent: RecentHistory,
     pub journal: Journal,
+    pub saved_searches: SavedSearches,
+    pub connections: Connections,
     pub transfers: Arc<TransferQueue>,
     pub crashed_previously: bool,
     pub interrupted_batches: Vec<JournalBatch>,
@@ -272,6 +300,8 @@ impl AppState {
             folder_prefs: loaded.folder_prefs,
             recent: loaded.recent,
             journal: loaded.journal,
+            saved_searches: loaded.saved_searches,
+            connections: loaded.connections,
             transfers,
             crashed_previously,
             interrupted_batches,
@@ -368,6 +398,16 @@ impl AppState {
         if Self::update(cx, |state| state.folder_prefs.set(path, prefs)).is_some() {
             Self::mark_changed(StateFile::FolderPreferences, cx);
         }
+    }
+
+    // Saved searches and connections
+
+    pub(crate) fn save_searches(cx: &mut App) {
+        Self::mark_changed(StateFile::SavedSearches, cx);
+    }
+
+    pub(crate) fn save_connections(cx: &mut App) {
+        Self::mark_changed(StateFile::Connections, cx);
     }
 
     // Journal
@@ -582,6 +622,14 @@ impl AppState {
             StateFile::Journal => {
                 let journal = self.journal.clone();
                 Box::new(move || store::encode_document(&journal))
+            }
+            StateFile::SavedSearches => {
+                let saved = self.saved_searches.clone();
+                Box::new(move || store::encode_document(&saved))
+            }
+            StateFile::Connections => {
+                let connections = self.connections.clone();
+                Box::new(move || store::encode_document(&connections))
             }
             // Applies the size limits, so a huge session is trimmed instead
             // of being saved as a file that cannot be loaded again.

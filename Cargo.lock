@@ -1988,6 +1988,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "folio-platform",
+ "regex",
  "renamore",
  "serde",
  "serde_json",

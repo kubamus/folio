@@ -2,6 +2,7 @@
 
 mod measure;
 mod report;
+mod search;
 mod workloads;
 
 use std::{env, fs, path::PathBuf, process::ExitCode};
@@ -15,6 +16,7 @@ cargo perf run --suite smoke|full [--output FILE]
 cargo perf run --scenario navigation.large [--entries N] [--output FILE]
 cargo perf run --suite desktop|operations [--warmups N] [--repetitions N] [--output FILE]
 cargo perf run --scenario concurrent.io|transfer.small_files|transfer.large_files|archive.browse|archive.extract|workflow.bulk [--output FILE]
+cargo perf run --scenario search.index|search.content [--entries N] [--output FILE]
 cargo perf compare --baseline FILE --candidate FILE
 
 Smoke uses 10,000 entries. Full uses 100,000. The focused run accepts
@@ -66,7 +68,9 @@ fn execute() -> Result<()> {
                         | "concurrent.io"
                         | "archive.browse"
                         | "archive.extract"
-                        | "workflow.bulk"),
+                        | "workflow.bulk"
+                        | "search.index"
+                        | "search.content"),
                     ),
                 ) => name,
                 _ => "navigation.large",
@@ -75,11 +79,15 @@ fn execute() -> Result<()> {
             let entries = match (suite.as_deref(), scenario.as_deref()) {
                 (Some("smoke"), None) => 10_000,
                 (Some("full"), None) => 100_000,
-                (None, Some("navigation.large")) => options
+                (None, Some("navigation.large" | "search.index" | "search.content")) => options
                     .remove("--entries")
                     .map(|s| s.parse::<usize>())
                     .transpose()?
-                    .unwrap_or(100_000),
+                    .unwrap_or(if scenario.as_deref() == Some("navigation.large") {
+                        100_000
+                    } else {
+                        20_000
+                    }),
                 _ if desktop => 1_000,
                 _ if workload != "navigation.large" => 64,
                 _ => return Err(USAGE.into()),
@@ -98,9 +106,11 @@ fn execute() -> Result<()> {
                 return Err("Use 0–100 warmups and 1–1,000 repetitions".into());
             }
             let output = options.remove("--output").map(PathBuf::from);
-            if !options.is_empty()
-                || (workload == "navigation.large" && !(100..=1_000_000).contains(&entries))
-            {
+            let sized = matches!(
+                workload,
+                "navigation.large" | "search.index" | "search.content"
+            );
+            if !options.is_empty() || (sized && !(100..=1_000_000).contains(&entries)) {
                 return Err(USAGE.into());
             }
             if cfg!(debug_assertions) {

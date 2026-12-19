@@ -17,7 +17,7 @@ use folio_core::{
     operations::Progress,
     queue::TransferState,
     size::{FolderSizeProgress, FolderSizeSnapshot, calculate_folder_size},
-    state::{LayoutMode, SortField, StartupBehavior, ToolbarItem},
+    state::{LayoutMode, Settings, SortField, StartupBehavior, ToolbarItem},
 };
 use gpui_kit::{
     assets::IconName,
@@ -111,6 +111,7 @@ pub(super) struct Phase2State {
     pub size_job: Option<FolderSizeJob>,
     pub shortcut_draft_action: Option<String>,
     pub shortcut_draft_input: Option<Entity<InputState>>,
+    pub connect_dialog: Option<super::network::ConnectDialog>,
 }
 
 impl Browser {
@@ -893,6 +894,15 @@ impl Browser {
             ("toggle_compact", "Appearance: Toggle Compact display mode"),
             ("settings", "Preferences: Open Settings…"),
             ("home", "Go: Home folder"),
+            ("search", "Search: Search everywhere…"),
+            ("connect_server", "Network: Connect to server…"),
+            (
+                "cloud_download",
+                "Cloud: Download selected online-only files",
+            ),
+            #[cfg(windows)]
+            ("cloud_keep", "Cloud: Always keep selection on this device"),
+            ("cloud_free", "Cloud: Free up space used by selection"),
         ];
         let q = query.trim().to_ascii_lowercase();
         all.into_iter()
@@ -932,6 +942,11 @@ impl Browser {
             }
             "settings" => self.phase2.settings_open = true,
             "home" => self.visit(self.home.clone(), window, cx),
+            "search" => self.open_search(None, window, cx),
+            "connect_server" => self.open_connect_dialog(window, cx),
+            "cloud_download" => self.download_selected(cx),
+            "cloud_keep" => self.set_cloud_retention(true, cx),
+            "cloud_free" => self.set_cloud_retention(false, cx),
             _ => {}
         }
         cx.notify();
@@ -1578,6 +1593,9 @@ impl Browser {
         if let Some(st) = self.settings_overlay(cx) {
             overlays.push(st);
         }
+        if let Some(connect) = self.connect_overlay(cx) {
+            overlays.push(connect);
+        }
         overlays
     }
 
@@ -1883,145 +1901,38 @@ impl Browser {
         )
     }
 
+    /// The settings dialog. Each section is built by its own function and
+    /// handed back as an `AnyElement`: a debug build keeps every temporary of a
+    /// builder chain in the caller's stack frame, so one function building the
+    /// whole dialog needs hundreds of kilobytes of stack and overflowed
+    /// Windows' one-megabyte main thread.
     fn settings_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.phase2.settings_open {
             return None;
         }
-        let state = AppState::get(cx)?;
-        let settings = state.settings.clone();
-        let conflicts = settings.shortcut_conflicts();
+        let settings = AppState::get(cx)?.settings.clone();
         let theme = cx.theme();
+        let (popover, border, scrim) = (theme.popover, theme.border, theme.background.opacity(0.8));
 
-        let mut toolbar_section = v_flex().gap_1();
-        for &item in ToolbarItem::ALL {
-            let visible = settings.toolbar_items.contains(&item);
-            toolbar_section = toolbar_section.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Checkbox::new(("tb-vis", item as usize))
-                            .small()
-                            .label(item.label())
-                            .checked(visible)
-                            .on_change(cx.listener(move |_, _, _, cx| {
-                                AppState::update(cx, |s| {
-                                    s.settings.toggle_toolbar_item(item);
-                                });
-                                AppState::save_settings(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .when(visible, |row| {
-                        row.child(
-                            Button::new(("tb-up", item as usize))
-                                .ghost()
-                                .xsmall()
-                                .label("↑")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    AppState::update(cx, |s| {
-                                        s.settings.move_toolbar_item(item, -1);
-                                    });
-                                    AppState::save_settings(cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(("tb-dn", item as usize))
-                                .ghost()
-                                .xsmall()
-                                .label("↓")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    AppState::update(cx, |s| {
-                                        s.settings.move_toolbar_item(item, 1);
-                                    });
-                                    AppState::save_settings(cx);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
-        }
-
-        let mut shortcuts_section = v_flex().gap_1();
-        if !conflicts.is_empty() {
-            for conflict in &conflicts {
-                shortcuts_section = shortcuts_section.child(
-                    div().text_xs().text_color(theme.danger).child(format!(
-                        "Conflict on “{}”: {}",
-                        conflict.shortcut,
-                        conflict.actions.join(", ")
-                    )),
-                );
-            }
-        }
-        for (action, key) in &settings.shortcuts {
-            let action_name = action.clone();
-            let editing = self.phase2.shortcut_draft_action.as_deref() == Some(action.as_str());
-            shortcuts_section = shortcuts_section.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_xs()
-                    .child(div().flex_1().child(action.replace('_', " ")))
-                    .when(editing, |row| {
-                        if let Some(input) = &self.phase2.shortcut_draft_input {
-                            row.child(
-                                div()
-                                    .w_32()
-                                    .child(Input::new(input).id("shortcut-edit").xsmall()),
-                            )
-                            .child(
-                                Button::new("shortcut-save")
-                                    .primary()
-                                    .xsmall()
-                                    .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let (Some(act), Some(inp)) = (
-                                            this.phase2.shortcut_draft_action.take(),
-                                            this.phase2.shortcut_draft_input.take(),
-                                        ) {
-                                            let val = inp.read(cx).value().to_string();
-                                            AppState::update(cx, |s| {
-                                                s.settings.shortcuts.insert(act, val);
-                                            });
-                                            AppState::save_settings(cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                        } else {
-                            row
-                        }
-                    })
-                    .when(!editing, |row| {
-                        let key_clone = key.clone();
-                        row.child(
-                            Button::new(SharedString::from(format!("sc-{action_name}")))
-                                .outline()
-                                .xsmall()
-                                .label(key.clone())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let inp = cx.new(|cx| InputState::new(window, cx));
-                                    inp.update(cx, |i, cx| {
-                                        i.set_value(key_clone.clone(), window, cx);
-                                        i.focus(window, cx);
-                                    });
-                                    this.phase2.shortcut_draft_action = Some(action_name.clone());
-                                    this.phase2.shortcut_draft_input = Some(inp);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
-        }
+        let body = v_flex()
+            .id("settings-body")
+            .flex_1()
+            .min_h_0()
+            // Leave room for the overlay scrollbar beside row actions.
+            .pr_4()
+            .gap_3()
+            .child(self.general_settings_section(&settings, cx))
+            .child(self.search_settings_section(cx))
+            .child(self.toolbar_settings_section(&settings, cx))
+            .child(self.shortcuts_settings_section(&settings, cx))
+            .overflow_y_scrollbar();
 
         Some(
             div()
                 .id("settings-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(theme.background.opacity(0.8))
+                .bg(scrim)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2029,204 +1940,344 @@ impl Browser {
                 .child(
                     v_flex()
                         .w(rems(38.))
-                        .max_h(rems(36.))
-                        .bg(theme.popover)
+                        // Never taller than the window (less the backdrop's
+                        // padding): the body scrolls instead.
+                        .max_h_full()
+                        .max_w_full()
+                        .bg(popover)
                         .border_1()
-                        .border_color(theme.border)
+                        .border_color(border)
                         .rounded_lg()
                         .p_4()
                         .gap_3()
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .pb_2()
-                                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                                .child(
-                                    Button::new("settings-close")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Close))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.phase2.settings_open = false;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .id("settings-body")
-                                .flex_1()
-                                .min_h_0()
-                                .gap_3()
-                                .child(
-                                    v_flex()
-                                        .gap_1p5()
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("General & startup"))
-                                        .child(
-                                            Checkbox::new("set-compact")
-                                                .small()
-                                                .label("Compact display mode")
-                                                .checked(settings.compact_mode)
-                                                .on_change(cx.listener(|_, _, _, cx| {
-                                                    AppState::update(cx, |s| {
-                                                        s.settings.compact_mode = !s.settings.compact_mode;
-                                                    });
-                                                    AppState::save_settings(cx);
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Checkbox::new("set-confirm-trash")
-                                                .small()
-                                                .label("Confirm before moving items to Trash")
-                                                .checked(settings.confirm_trash)
-                                                .on_change(cx.listener(|_, _, _, cx| {
-                                                    AppState::update(cx, |s| {
-                                                        s.settings.confirm_trash = !s.settings.confirm_trash;
-                                                    });
-                                                    AppState::save_settings(cx);
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("set-permanent-delete-note")
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Permanent deletion always asks for confirmation."),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(div().text_xs().child("Startup:"))
-                                                .child(
-                                                    Button::new("set-startup")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .label(match settings.startup_behavior {
-                                                            StartupBehavior::RestoreSession => "Restore previous session",
-                                                            StartupBehavior::HomeFolder => "Open Home folder",
-                                                        })
-                                                        .on_click(cx.listener(|_, _, _, cx| {
-                                                            AppState::update(cx, |s| {
-                                                                s.settings.startup_behavior = match s.settings.startup_behavior {
-                                                                    StartupBehavior::RestoreSession => StartupBehavior::HomeFolder,
-                                                                    StartupBehavior::HomeFolder => StartupBehavior::RestoreSession,
-                                                                };
-                                                            });
-                                                            AppState::save_settings(cx);
-                                                            cx.notify();
-                                                        })),
-                                                ),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(div().text_xs().child("Default view:"))
-                                                .child(
-                                                    Button::new("set-def-layout")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .label(format!("{:?}", settings.default_layout))
-                                                        .on_click(cx.listener(|_, _, _, cx| {
-                                                            AppState::update(cx, |s| {
-                                                                s.settings.default_layout = match s.settings.default_layout {
-                                                                    LayoutMode::List => LayoutMode::Details,
-                                                                    LayoutMode::Details => LayoutMode::Grid,
-                                                                    LayoutMode::Grid => LayoutMode::Columns,
-                                                                    LayoutMode::Columns => LayoutMode::Gallery,
-                                                                    LayoutMode::Gallery => LayoutMode::List,
-                                                                };
-                                                            });
-                                                            AppState::save_settings(cx);
-                                                            cx.notify();
-                                                        })),
-                                                )
-                                                .child(div().text_xs().child("Default sort:"))
-                                                .child(
-                                                    Button::new("set-def-sort")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .label(format!("{:?}", settings.default_sort))
-                                                        .on_click(cx.listener(|_, _, _, cx| {
-                                                            AppState::update(cx, |s| {
-                                                                s.settings.default_sort = match s.settings.default_sort {
-                                                                    SortField::Name => SortField::Type,
-                                                                    SortField::Type => SortField::Size,
-                                                                    SortField::Size => SortField::Modified,
-                                                                    SortField::Modified => SortField::Name,
-                                                                };
-                                                            });
-                                                            AppState::save_settings(cx);
-                                                            cx.notify();
-                                                        })),
-                                                ),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(div().text_xs().child(format!(
-                                                    "Concurrent transfers: {}",
-                                                    settings.max_concurrent_transfers
-                                                )))
-                                                .child(
-                                                    Button::new("set-tx-dec")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .label("-")
-                                                        .on_click(cx.listener(|_, _, _, cx| {
-                                                            AppState::update(cx, |s| {
-                                                                s.settings.max_concurrent_transfers =
-                                                                    s.settings.max_concurrent_transfers.saturating_sub(1).max(1);
-                                                            });
-                                                            AppState::save_settings(cx);
-                                                            cx.notify();
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("set-tx-inc")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .label("+")
-                                                        .on_click(cx.listener(|_, _, _, cx| {
-                                                            AppState::update(cx, |s| {
-                                                                s.settings.max_concurrent_transfers =
-                                                                    (s.settings.max_concurrent_transfers + 1).min(8);
-                                                            });
-                                                            AppState::save_settings(cx);
-                                                            cx.notify();
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap_1()
-                                        .pt_2()
-                                        .border_t_1()
-                                        .border_color(theme.border)
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("Customize toolbar"))
-                                        .child(toolbar_section),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap_1()
-                                        .pt_2()
-                                        .border_t_1()
-                                        .border_color(theme.border)
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("Keyboard shortcuts"))
-                                        .child(shortcuts_section),
-                                )
-                                .overflow_y_scrollbar(),
-                        ),
+                        .child(self.settings_header(cx))
+                        .child(body),
                 )
                 .into_any_element(),
         )
+    }
+
+    fn settings_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .pb_2()
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Settings"),
+            )
+            .child(
+                Button::new("settings-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Close))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.phase2.settings_open = false;
+                        this.search_inputs.cancel_location_check();
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// A settings checkbox that applies `change` to the saved settings.
+    fn settings_checkbox(
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        change: fn(&mut Settings),
+        cx: &Context<Self>,
+    ) -> Checkbox {
+        Checkbox::new(id)
+            .small()
+            .label(label)
+            .checked(checked)
+            .on_change(cx.listener(move |_, _, _, cx| {
+                AppState::update(cx, |state| change(&mut state.settings));
+                AppState::save_settings(cx);
+                cx.notify();
+            }))
+    }
+
+    /// A small button that applies `change` to the saved settings, such as one
+    /// that steps a setting to its next value.
+    fn settings_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        change: fn(&mut Settings),
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .outline()
+            .xsmall()
+            .label(label)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                AppState::update(cx, |state| change(&mut state.settings));
+                AppState::save_settings(cx);
+                cx.notify();
+            }))
+    }
+
+    fn general_settings_section(&self, settings: &Settings, cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .gap_1p5()
+            .child(settings_section_title("General & startup"))
+            .child(Self::settings_checkbox(
+                "set-compact",
+                "Compact display mode",
+                settings.compact_mode,
+                |settings| settings.compact_mode = !settings.compact_mode,
+                cx,
+            ))
+            .child(Self::settings_checkbox(
+                "set-confirm-trash",
+                "Confirm before moving items to Trash",
+                settings.confirm_trash,
+                |settings| settings.confirm_trash = !settings.confirm_trash,
+                cx,
+            ))
+            .child(
+                div()
+                    .id("set-permanent-delete-note")
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Permanent deletion always asks for confirmation."),
+            )
+            .child(Self::startup_setting_row(settings, cx))
+            .child(Self::default_view_setting_row(settings, cx))
+            .child(Self::transfer_limit_setting_row(settings, cx))
+            .into_any_element()
+    }
+
+    fn startup_setting_row(settings: &Settings, cx: &Context<Self>) -> AnyElement {
+        let label = match settings.startup_behavior {
+            StartupBehavior::RestoreSession => "Restore previous session",
+            StartupBehavior::HomeFolder => "Open Home folder",
+        };
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().text_xs().child("Startup:"))
+            .child(Self::settings_button(
+                "set-startup",
+                label,
+                |settings| {
+                    settings.startup_behavior = match settings.startup_behavior {
+                        StartupBehavior::RestoreSession => StartupBehavior::HomeFolder,
+                        StartupBehavior::HomeFolder => StartupBehavior::RestoreSession,
+                    };
+                },
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn default_view_setting_row(settings: &Settings, cx: &Context<Self>) -> AnyElement {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().text_xs().child("Default view:"))
+            .child(Self::settings_button(
+                "set-def-layout",
+                format!("{:?}", settings.default_layout),
+                |settings| {
+                    settings.default_layout = match settings.default_layout {
+                        LayoutMode::List => LayoutMode::Details,
+                        LayoutMode::Details => LayoutMode::Grid,
+                        LayoutMode::Grid => LayoutMode::Columns,
+                        LayoutMode::Columns => LayoutMode::Gallery,
+                        LayoutMode::Gallery => LayoutMode::List,
+                    };
+                },
+                cx,
+            ))
+            .child(div().text_xs().child("Default sort:"))
+            .child(Self::settings_button(
+                "set-def-sort",
+                format!("{:?}", settings.default_sort),
+                |settings| {
+                    settings.default_sort = match settings.default_sort {
+                        SortField::Name => SortField::Type,
+                        SortField::Type => SortField::Size,
+                        SortField::Size => SortField::Modified,
+                        SortField::Modified => SortField::Name,
+                    };
+                },
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn transfer_limit_setting_row(settings: &Settings, cx: &Context<Self>) -> AnyElement {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().text_xs().child(format!(
+                "Concurrent transfers: {}",
+                settings.max_concurrent_transfers
+            )))
+            .child(Self::settings_button(
+                "set-tx-dec",
+                "-",
+                |settings| {
+                    settings.max_concurrent_transfers =
+                        settings.max_concurrent_transfers.saturating_sub(1).max(1);
+                },
+                cx,
+            ))
+            .child(Self::settings_button(
+                "set-tx-inc",
+                "+",
+                |settings| {
+                    settings.max_concurrent_transfers =
+                        (settings.max_concurrent_transfers + 1).min(8);
+                },
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn toolbar_settings_section(&self, settings: &Settings, cx: &Context<Self>) -> AnyElement {
+        let mut items = v_flex().gap_1();
+        for &item in ToolbarItem::ALL {
+            let visible = settings.toolbar_items.contains(&item);
+            items = items.child(Self::toolbar_item_row(item, visible, cx));
+        }
+        v_flex()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(settings_section_title("Customize toolbar"))
+            .child(items)
+            .into_any_element()
+    }
+
+    /// One toolbar item: a visibility checkbox and, while it is shown, buttons
+    /// that move it earlier or later in the toolbar.
+    fn toolbar_item_row(item: ToolbarItem, visible: bool, cx: &Context<Self>) -> AnyElement {
+        let move_button = |id: &'static str, label: &'static str, step: isize| {
+            Button::new((id, item as usize))
+                .ghost()
+                .xsmall()
+                .label(label)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    AppState::update(cx, |state| state.settings.move_toolbar_item(item, step));
+                    AppState::save_settings(cx);
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Checkbox::new(("tb-vis", item as usize))
+                    .small()
+                    .label(item.label())
+                    .checked(visible)
+                    .on_change(cx.listener(move |_, _, _, cx| {
+                        AppState::update(cx, |state| state.settings.toggle_toolbar_item(item));
+                        AppState::save_settings(cx);
+                        cx.notify();
+                    })),
+            )
+            .when(visible, |row| {
+                row.child(move_button("tb-up", "↑", -1))
+                    .child(move_button("tb-dn", "↓", 1))
+            })
+            .into_any_element()
+    }
+
+    fn shortcuts_settings_section(&self, settings: &Settings, cx: &Context<Self>) -> AnyElement {
+        let mut rows = v_flex().gap_1();
+        let danger = cx.theme().danger;
+        for conflict in settings.shortcut_conflicts() {
+            rows = rows.child(div().text_xs().text_color(danger).child(format!(
+                "Conflict on “{}”: {}",
+                conflict.shortcut,
+                conflict.actions.join(", ")
+            )));
+        }
+        for (action, key) in &settings.shortcuts {
+            rows = rows.child(self.shortcut_row(action, key, cx));
+        }
+        v_flex()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(settings_section_title("Keyboard shortcuts"))
+            .child(rows)
+            .into_any_element()
+    }
+
+    /// One shortcut: its key as a button, or the field being edited.
+    fn shortcut_row(&self, action: &str, key: &str, cx: &Context<Self>) -> AnyElement {
+        let row = h_flex()
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .child(div().flex_1().child(action.replace('_', " ")));
+        let editing = self.phase2.shortcut_draft_action.as_deref() == Some(action);
+        if !editing {
+            return row
+                .child(Self::shortcut_key_button(action, key, cx))
+                .into_any_element();
+        }
+        match &self.phase2.shortcut_draft_input {
+            Some(input) => row
+                .child(
+                    div()
+                        .w_32()
+                        .child(Input::new(input).id("shortcut-edit").xsmall()),
+                )
+                .child(Self::shortcut_save_button(cx))
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+
+    /// The button showing a shortcut's key. Clicking it starts editing.
+    fn shortcut_key_button(action: &str, key: &str, cx: &Context<Self>) -> Button {
+        let action_name = action.to_owned();
+        let current_key = key.to_owned();
+        Button::new(SharedString::from(format!("sc-{action}")))
+            .outline()
+            .xsmall()
+            .label(key.to_owned())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                input.update(cx, |field, cx| {
+                    field.set_value(current_key.clone(), window, cx);
+                    field.focus(window, cx);
+                });
+                this.phase2.shortcut_draft_action = Some(action_name.clone());
+                this.phase2.shortcut_draft_input = Some(input);
+                cx.notify();
+            }))
+    }
+
+    fn shortcut_save_button(cx: &Context<Self>) -> Button {
+        Button::new("shortcut-save")
+            .primary()
+            .xsmall()
+            .label("Save")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let (Some(action), Some(input)) = (
+                    this.phase2.shortcut_draft_action.take(),
+                    this.phase2.shortcut_draft_input.take(),
+                ) {
+                    let key = input.read(cx).value().to_string();
+                    AppState::update(cx, |state| {
+                        state.settings.shortcuts.insert(action, key);
+                    });
+                    AppState::save_settings(cx);
+                }
+                cx.notify();
+            }))
     }
 
     pub(super) fn set_layout_and_save(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -2248,4 +2299,17 @@ impl Browser {
 
 pub(super) fn folder_size_cache() -> HashMap<PathBuf, String> {
     HashMap::new()
+}
+
+/// The bold heading that starts a section of the settings.
+pub(super) fn settings_section_title(title: &'static str) -> Div {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+/// The lighter heading of a group of fields inside a settings section.
+pub(super) fn settings_subsection_title(title: &'static str) -> Div {
+    div().text_xs().font_weight(FontWeight::MEDIUM).child(title)
 }

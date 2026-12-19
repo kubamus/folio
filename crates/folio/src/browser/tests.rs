@@ -1142,3 +1142,440 @@ async fn state_notices_show_in_the_window_until_dismissed(cx: &mut TestAppContex
         assert!(AppState::get(cx).unwrap().notices.is_empty());
     });
 }
+
+// Phase 3: search, network and cloud.
+
+/// Points "search everywhere" at `root` only, so a test never walks the real
+/// home folder, and keeps Windows Search and Spotlight out of the picture.
+fn search_only_in(root: &Path, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        AppState::ensure(cx);
+        AppState::update(cx, |state| {
+            state.settings.search.set_locations(vec![root.to_owned()]);
+            state.settings.search.use_system_search = false;
+        });
+    });
+}
+
+/// Lets the typing pause of the search pass and the background work finish.
+fn settle_search(cx: &mut TestAppContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn search_everywhere_shows_matches_and_a_saved_search_becomes_a_smart_folder(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    let nested = root.path().join("projects").join("2024");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("quarterly-report.txt"), b"revenue").unwrap();
+    fs::write(root.path().join("notes.txt"), b"nothing").unwrap();
+    search_only_in(root.path(), cx);
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::search::SearchEverywhere), cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).search.is_some());
+        assert_eq!(w.find("search-input").focused(), Some(true));
+        w.input("report", cx);
+    });
+    settle_search(cx);
+    frame(cx, window, |_, cx| {
+        let view = browser.read(cx);
+        assert_eq!(super::search::visible_names(view), ["quarterly-report.txt"]);
+        let panel = view.search.as_ref().unwrap();
+        assert!(!panel.is_running());
+        // Nothing has indexed the folder yet, and the panel says so.
+        assert!(
+            panel
+                .notes()
+                .iter()
+                .any(|note| note.contains("not indexed yet"))
+        );
+    });
+
+    // Saving the search (named after its text) adds it to the sidebar.
+    frame(cx, window, |w, cx| w.click("search-save", cx));
+    frame(cx, window, |w, cx| w.click("search-save-confirm", cx));
+    frame(cx, window, |w, cx| {
+        let saved = AppState::get(cx)
+            .unwrap()
+            .saved_searches
+            .get("report")
+            .cloned();
+        assert_eq!(saved.map(|search| search.text), Some("report".to_owned()));
+        assert!(w.find("smart-report").visible());
+        w.press("escape", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).search.is_none());
+        w.click("smart-report", cx);
+    });
+    settle_search(cx);
+    frame(cx, window, |_, cx| {
+        let view = browser.read(cx);
+        assert_eq!(view.search.as_ref().unwrap().text(cx), "report");
+        assert_eq!(super::search::visible_names(view), ["quarterly-report.txt"]);
+    });
+}
+
+/// The result rows that are actually drawn, as opposed to the hits the panel
+/// holds. A list without a definite height keeps its hits but draws no rows.
+fn drawn_search_rows(window: &Window) -> Vec<gpui_kit::test::ElementSnapshot> {
+    window.find_all_by_role(Role::ListBoxOption)
+}
+
+#[gpui_kit::test]
+async fn search_results_are_drawn_inside_the_panel_and_follow_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    const MATCHES: usize = 60;
+    let root = tempdir().unwrap();
+    for index in 0..MATCHES {
+        fs::write(root.path().join(format!("report-{index:03}.txt")), b"x").unwrap();
+    }
+    search_only_in(root.path(), cx);
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::search::SearchEverywhere), cx);
+    });
+    frame(cx, window, |w, cx| w.input("report", cx));
+    settle_search(cx);
+    frame(cx, window, |w, cx| {
+        assert_eq!(
+            super::search::visible_names(browser.read(cx)).len(),
+            MATCHES
+        );
+        let results = w.find("search-results").bounds();
+        assert!(
+            results.size.height > px(100.),
+            "the results area is {:?} tall",
+            results.size.height
+        );
+
+        // Only the rows near the viewport are drawn. Each one overlaps the
+        // results area, and several fit inside it completely (the last one may
+        // be cut off by the area's edge).
+        let rows = drawn_search_rows(w);
+        assert!(
+            (3..MATCHES).contains(&rows.len()),
+            "{} result rows were drawn",
+            rows.len()
+        );
+        for row in &rows {
+            let bounds = row.bounds();
+            assert!(bounds.size.height > px(0.) && bounds.size.width > px(0.));
+            assert!(
+                bounds.bottom() > results.top() && bounds.top() < results.bottom(),
+                "row {:?} is outside {results:?}",
+                row.label()
+            );
+        }
+        let fully_inside = rows
+            .iter()
+            .filter(|row| {
+                row.bounds().top() >= results.top() && row.bounds().bottom() <= results.bottom()
+            })
+            .count();
+        assert!(fully_inside >= 3, "only {fully_inside} rows fit the area");
+        // The count in the status line and the rows on screen agree.
+        assert_eq!(w.find("search-status").label(), Some("60 results"));
+        w.press("down", cx);
+    });
+    frame(cx, window, |w, cx| {
+        let selected: Vec<_> = drawn_search_rows(w)
+            .into_iter()
+            .filter(|row| row.selected() == Some(true))
+            .collect();
+        assert_eq!(selected.len(), 1, "the first Down selects the first row");
+        for _ in 1..MATCHES {
+            w.press("down", cx);
+        }
+    });
+    // The last result is selected and has been scrolled into view.
+    frame(cx, window, |w, _| {
+        let results = w.find("search-results").bounds();
+        let selected: Vec<_> = drawn_search_rows(w)
+            .into_iter()
+            .filter(|row| row.selected() == Some(true))
+            .collect();
+        assert_eq!(selected.len(), 1, "the last row is drawn and selected");
+        assert!(selected[0].bounds().bottom() <= results.bottom());
+        assert!(selected[0].bounds().top() >= results.top());
+    });
+}
+
+#[gpui_kit::test]
+async fn a_newer_search_replaces_the_pending_one_and_an_empty_field_clears_results(
+    cx: &mut TestAppContext,
+) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("alpha-report.txt"), b"a").unwrap();
+    fs::write(root.path().join("beta-notes.txt"), b"b").unwrap();
+    search_only_in(root.path(), cx);
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::search::SearchEverywhere), cx);
+    });
+    frame(cx, window, |w, cx| w.input("report", cx));
+    // Typed again before the pause ended: only the newest text is searched.
+    frame(cx, window, |w, cx| {
+        w.press("ctrl-a", cx);
+        w.input("notes", cx);
+    });
+    settle_search(cx);
+    frame(cx, window, |w, cx| {
+        assert_eq!(
+            super::search::visible_names(browser.read(cx)),
+            ["beta-notes.txt"]
+        );
+        w.press("ctrl-a", cx);
+        w.press("backspace", cx);
+    });
+    settle_search(cx);
+    frame(cx, window, |w, cx| {
+        let view = browser.read(cx);
+        assert!(super::search::visible_names(view).is_empty());
+        assert!(!view.search.as_ref().unwrap().is_running());
+        // Escape closes the panel and the folder listing is back.
+        w.press("escape", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).search.is_none());
+        assert!(w.find_by_label("alpha-report.txt").visible());
+    });
+}
+
+/// Scrolls the open settings dialog until `id` is on screen.
+fn scroll_settings_to(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    for _ in 0..60 {
+        let mut reached = false;
+        frame(cx, window, |w, cx| {
+            reached = w.try_find(id).is_some_and(|element| element.visible());
+            if !reached {
+                w.scroll(
+                    "set-indexing",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                    cx,
+                );
+            }
+        });
+        if reached {
+            return;
+        }
+    }
+    panic!("{id} never scrolled into view");
+}
+
+#[gpui_kit::test]
+async fn search_settings_add_locations_and_exclusions(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let extra = tempdir().unwrap();
+    search_only_in(root.path(), cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::controls::OpenSettings), cx);
+    });
+    frame(cx, window, |_, _| {});
+    // The dialog is shorter than the settings: scroll to the field.
+    scroll_settings_to("search-location-input", window, cx);
+    frame(cx, window, |w, cx| {
+        w.click("search-location-input", cx);
+        assert_eq!(w.find("search-location-input").focused(), Some(true));
+        w.input(&extra.path().display().to_string(), cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |_, cx| {
+        let settings = &AppState::get(cx).unwrap().settings.search;
+        assert!(settings.locations.contains(&extra.path().to_owned()));
+        assert!(settings.locations.contains(&root.path().to_owned()));
+    });
+    let nested = extra.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    frame(cx, window, |w, cx| {
+        w.click("search-location-input", cx);
+        w.input(&nested.display().to_string(), cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |w, cx| {
+        assert!(
+            w.find_by_label("This folder is already included in your search locations.")
+                .visible()
+        );
+        assert_eq!(
+            AppState::get(cx).unwrap().settings.search.locations.len(),
+            2
+        );
+    });
+    // The exclusion field is further down the settings: scroll to it.
+    scroll_settings_to("search-exclusion-input", window, cx);
+    frame(cx, window, |w, cx| {
+        w.click("search-exclusion-input", cx);
+        w.input("*.cache", cx);
+        w.press("enter", cx);
+    });
+    frame(cx, window, |w, cx| {
+        let settings = &AppState::get(cx).unwrap().settings.search;
+        assert!(settings.exclusions.iter().any(|entry| entry == "*.cache"));
+        w.click("search-reset-exclusions", cx);
+    });
+    frame(cx, window, |_, cx| {
+        let settings = &AppState::get(cx).unwrap().settings.search;
+        assert!(!settings.exclusions.iter().any(|entry| entry == "*.cache"));
+    });
+}
+
+#[gpui_kit::test]
+async fn the_settings_dialog_fits_inside_a_small_window(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    search_only_in(root.path(), cx);
+    // The test window is 800 x 480 points, about the smallest Folio is used in.
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        w.dispatch_action(Box::new(super::controls::OpenSettings), cx);
+    });
+    frame(cx, window, |w, _| {
+        let screen = Bounds::new(Default::default(), w.viewport_size());
+        // Both ends of the dialog are on screen, so its body is what scrolls.
+        for id in ["settings-close", "set-compact"] {
+            let bounds = w.find(id).bounds();
+            assert!(
+                screen.contains(&bounds.origin) && screen.contains(&bounds.bottom_right()),
+                "{id} at {bounds:?} is outside the window {screen:?}"
+            );
+        }
+    });
+}
+
+/// Windows gives the main thread 1 MiB of stack, and a debug build once needed
+/// more than that to build the settings dialog: opening Settings crashed the
+/// app with a stack overflow, while the tests (which run on 2 MiB threads)
+/// passed. This runs the settings test again on a stack a little under the
+/// main thread's 1 MiB, to leave room for the frames of the window system.
+#[test]
+fn opening_settings_fits_in_the_windows_main_thread_stack() {
+    const STACK_BYTES: &str = "983040";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "browser::tests::search_settings_add_locations_and_exclusions",
+        ])
+        .env("RUST_MIN_STACK", STACK_BYTES)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the settings test failed on a {STACK_BYTES} byte stack ({}):\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[gpui_kit::test]
+async fn saved_servers_show_whether_they_answer_and_never_block_the_listing(
+    cx: &mut TestAppContext,
+) {
+    use folio_core::network::{Connection, Reachability};
+    use std::time::Duration;
+
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("local.txt"), b"x").unwrap();
+    let connection = Connection::parse(r"\\nas.example\photos").unwrap();
+    let id = connection.id();
+    cx.update(|cx| {
+        AppState::ensure(cx);
+        AppState::update(cx, |state| state.connections.add(connection));
+        // An answer from a server that is down, with no real network use.
+        crate::network_service::NetworkService::install_for_test(|_, _| Reachability::TimedOut, cx);
+    });
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, _| {
+        assert!(w.find_by_label("local.txt").visible());
+        assert!(w.try_find(format!("connection-status-{id}")).is_some());
+    });
+    cx.update(crate::network_service::NetworkService::check_all_now)
+        .detach();
+    frame(cx, window, |w, _| {
+        let label = w
+            .find(format!("connection-status-{id}"))
+            .label()
+            .unwrap()
+            .to_owned();
+        assert!(label.contains("Not answering"), "{label}");
+        assert!(label.contains("trying again in"), "{label}");
+        // The folder being browsed stays usable while a server is down.
+        assert!(w.find_by_label("local.txt").visible());
+    });
+
+    // The server comes back: the next check shows it online.
+    cx.update(|cx| {
+        crate::network_service::NetworkService::install_for_test(
+            |_, _| Reachability::Online {
+                latency: Duration::from_millis(12),
+            },
+            cx,
+        );
+        crate::network_service::NetworkService::check_all_now(cx)
+    })
+    .detach();
+    frame(cx, window, |w, _| {
+        let label = w
+            .find(format!("connection-status-{id}"))
+            .label()
+            .unwrap()
+            .to_owned();
+        assert!(label.ends_with("Online"), "{label}");
+    });
+}
+
+/// Windows marks a cloud placeholder with the "offline" attribute, which is
+/// what `attrib +O` sets, so a temporary file can stand in for one.
+#[cfg(windows)]
+#[gpui_kit::test]
+async fn online_only_files_show_a_cloud_state_and_are_never_previewed(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let placeholder = root.path().join("holiday.bin");
+    fs::write(&placeholder, b"secret contents that must stay unread").unwrap();
+    assert!(
+        std::process::Command::new("attrib.exe")
+            .arg("+O")
+            .arg(&placeholder)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |w, cx| {
+        assert!(w.find_by_label("holiday.bin").visible());
+        w.press("down", cx);
+        w.press("space", cx);
+    });
+    // The preview loads after a short pause.
+    settle_search(cx);
+    frame(cx, window, |w, cx| {
+        assert!(browser.read(cx).media.quick_look);
+        // The preview offers a download instead of reading the file.
+        assert!(w.find("preview-download").visible());
+        assert!(w.try_find("cloud-0").is_some());
+        // Only this explicit action reads the file.
+        w.click("preview-download", cx);
+    });
+    settle_search(cx);
+    frame(cx, window, |_, cx| {
+        let view = browser.read(cx);
+        assert!(view.downloads.is_none());
+        assert_eq!(view.notice.as_deref(), Some("Download finished."));
+    });
+}

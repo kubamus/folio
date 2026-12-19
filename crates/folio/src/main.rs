@@ -6,6 +6,8 @@
 
 mod app_state;
 mod browser;
+mod network_service;
+mod search_service;
 mod workspace;
 
 use gpui_kit::{
@@ -62,7 +64,14 @@ gpui_kit::assets::icon_assets!(
         Star,
         ArrowDown,
         Image,
-        CircleX
+        CircleX,
+        Cloud,
+        Download,
+        FolderSearch,
+        Network,
+        Server,
+        TriangleAlert,
+        Unplug
     ]
 );
 
@@ -119,7 +128,11 @@ fn main() {
             } else {
                 Vec::new()
             };
-            cx.update(|cx| AppState::install(saved_state, cx));
+            cx.update(|cx| {
+                AppState::install(saved_state, cx);
+                search_service::SearchService::configure(cx);
+                network_service::NetworkService::start_monitoring(cx);
+            });
             if restore_windows.is_empty() {
                 if paths.is_empty() {
                     paths.push(home.clone());

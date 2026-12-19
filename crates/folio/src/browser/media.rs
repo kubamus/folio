@@ -56,6 +56,8 @@ pub(super) struct Details {
     pub size: String,
     pub date: String,
     pub link_target: Option<String>,
+    /// The cloud sync state, for items a provider manages.
+    pub cloud: Option<folio_platform::CloudState>,
     icon_key: String,
     thumbnail: Option<Arc<RenderImage>>,
     meta_checked: bool,
@@ -83,6 +85,10 @@ pub(super) enum PreviewBody {
     },
     Office {
         format: &'static str,
+    },
+    /// The content is only in the cloud. Nothing was read.
+    OnlineOnly {
+        path: PathBuf,
     },
     Properties {
         path: PathBuf,
@@ -299,10 +305,22 @@ fn inspect_cancellable(
                 .text
                 .push_str(&format!("\nMode  {:o}", meta.permissions().mode()));
         }
+        let mut extended = folio_platform::extended_metadata(path);
+        if let Some(state) = folio_platform::cloud_state(path, &meta) {
+            extended.push(("Cloud status".into(), cloud_summary(&state)));
+        }
+        if let Some(original) =
+            folio_core::cloud::conflict_original(&result.title, computer_name().as_deref())
+        {
+            extended.push((
+                "Sync conflict".into(),
+                format!("This looks like a conflicting copy of “{original}”."),
+            ));
+        }
         result.body = PreviewBody::Properties {
             path: path.to_owned(),
             attrs: folio_platform::read_attributes(path).ok(),
-            extended: folio_platform::extended_metadata(path),
+            extended,
             is_dir: meta.is_dir() && !folio_platform::is_redirect(&meta),
         };
         return Ok(result);
@@ -318,11 +336,16 @@ fn inspect_cancellable(
         return Ok(result);
     }
 
-    if !meta.is_file()
-        || folio_platform::is_redirect(&meta)
-        || folio_platform::is_placeholder(path, &meta)
-    {
-        result.text = "Preview unavailable for folders, links and online-only files.".into();
+    if folio_platform::is_placeholder(path, &meta) {
+        // Never read it: that would make the provider download the file.
+        result.text =
+            "This item is stored online only. Folio does not download files to preview them."
+                .into();
+        result.body = PreviewBody::OnlineOnly {
+            path: path.to_owned(),
+        };
+    } else if !meta.is_file() || folio_platform::is_redirect(&meta) {
+        result.text = "Preview unavailable for folders and links.".into();
     } else if supported_image(path) {
         if meta.len() > MAX_DECODE_BYTES {
             return Err(io::Error::other("Image exceeds preview limit"));
@@ -506,12 +529,10 @@ impl Browser {
                         }
                     });
                 }
-                let meta = if details || grid {
-                    fs::symlink_metadata(&path).ok()
-                } else {
-                    None
-                };
-                if let Some(meta) = meta {
+                // The cloud state needs the item's attributes, so they are read
+                // for every visible row.
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    detail.cloud = folio_platform::cloud_state(&path, &meta);
                     if meta.is_file() {
                         detail.size = bytes(meta.len());
                     }
@@ -750,6 +771,33 @@ impl Browser {
         match &preview.body {
             PreviewBody::Plain => {
                 content = content.child(div().text_sm().child(preview.text.clone()));
+            }
+            PreviewBody::OnlineOnly { path } => {
+                let download = path.clone();
+                content = content
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Icon::new(IconName::Cloud).text_color(theme.muted_foreground))
+                            .child(div().text_sm().child("Online only")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(preview.text.clone()),
+                    )
+                    .child(
+                        Button::new("preview-download")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(IconName::Download))
+                            .label("Download")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.download_paths(vec![download.clone()], cx);
+                            })),
+                    );
             }
             PreviewBody::Markdown(md) => {
                 content = content.child(TextView::markdown("preview-md", md.clone()));
@@ -1279,4 +1327,20 @@ mod native_tests {
                 .any(|pixel| pixel[0] < 50 && pixel[3] > 200)
         );
     }
+}
+
+/// The computer's name, used to recognize OneDrive conflict copies.
+pub(super) fn computer_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+}
+
+/// A sentence for the properties view.
+pub(super) fn cloud_summary(state: &folio_platform::CloudState) -> String {
+    let mut text = folio_core::cloud::availability_label(state).to_owned();
+    if let Some(error) = &state.error {
+        text.push_str(&format!(". {error}"));
+    }
+    text
 }

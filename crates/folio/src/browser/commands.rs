@@ -280,9 +280,12 @@ async fn execute(
                         path
                     }
                 };
-                report
-                    .failures
-                    .push(format!("{} — {error}", path.display()));
+                // A hint is added when the cause is a sync provider or a server.
+                report.failures.push(format!(
+                    "{} — {}",
+                    path.display(),
+                    folio_core::explain::explain(&error)
+                ));
             }
         }
         completed.fetch_add(1, Ordering::Relaxed);

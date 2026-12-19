@@ -56,7 +56,36 @@ Type a case-insensitive substring in the filter. Select **Subfolders** for a can
 | `min:1024 max:1048576` | Inclusive byte limits |
 | `after:2026-01-01 before:2027-01-01` | Modified on or after the first UTC date and before the second |
 
-Preview supports text up to 64 KiB, PNG, JPEG, BMP, GIF and WebP images, and the first page of a PDF through Windows.Data.Pdf or macOS Quick Look. Image and PDF input is limited to 64 MiB with additional decode limits for images. Links and detected online-only items are excluded from previews. Properties show the full path, timestamps, size where available and platform attributes.
+Preview supports text up to 64 KiB, PNG, JPEG, BMP, GIF and WebP images, and the first page of a PDF through Windows.Data.Pdf or macOS Quick Look. Image and PDF input is limited to 64 MiB with additional decode limits for images. Links and detected online-only items are excluded from previews; an online-only item offers a Download button instead. Properties show the full path, timestamps, size where available and platform attributes.
+
+## Search and indexing
+
+Press Ctrl+E (Cmd+Option+F on macOS) or use **Search** in the toolbar to search every configured location at once. Results appear while the search runs, the best match is highlighted, and typing again cancels the search in progress. Up and Down move through results, Enter opens one and Alt+Enter (Ctrl/Cmd+Enter) shows it in its folder. **Save** adds the search to **Smart folders** in the sidebar, which runs it again when you choose it. Saved searches are stored in `saved-searches.json`.
+
+- **Modes.** *Contains* matches every word in the name. *Fuzzy* matches letters in order, so `qtr rpt` finds `quarterly report.txt`. *Regex* matches a regular expression against the name. Add **Search file contents** to look inside text files (up to 8 MiB each), UTF-16 text, and Word, Excel, PowerPoint and OpenDocument files (up to 64 MiB). Contents are read on demand and there is no content index, so a large tree takes a while; matches appear as files are read and the list is capped at the result limit. Binary files are skipped, and a file is never read through a folder that has become a link or an online-only folder since it was indexed.
+- **Filters** combine with words: `ext:pdf`, `type:folder|file|link`, `kind:image|audio|video|document|archive|code|text`, `min:1mb`, `max:10mb`, `size:>5mb`, `size:1kb..2kb`, `after:2026-01-01`, `before:7d` (also `2w`, `3m`, `1y`, `today`), `in:projects`, `is:hidden`, `is:readonly`, `tag:red`. Quote phrases and prefix a word with `-` to exclude it. Tags are searched only where Windows Search or Spotlight covers the location.
+- **Where Folio looks.** Locations default to your home folder. Settings lists them and lets you add or remove folders, edit exclusions (names, `*` patterns and folder paths; `node_modules`, `.git` and system folders are excluded by default), include hidden files, pause indexing and rebuild the index.
+  - Where Windows Search or Spotlight reports that a location is indexed, Folio asks it and keeps no copy of those names. Windows Search is queried through a short PowerShell helper and Spotlight through `mdfind`. Both apply your own access rights. Every word of a name query must match, in any order, and the results follow the same exclusions and hidden-file setting as Folio's own index: anything outside the location, inside an excluded or hidden folder, or hidden itself (unless hidden files are included) is dropped. If the system search fails (for example Windows Search is turned off), the location is read directly and the panel says so.
+  - Other locations use Folio's filename index, saved as `search-index.txt` in the settings folder. It is a cache: delete it and Folio rebuilds it. It is updated from file system notifications, checked again every ten minutes by comparing folder times, and brought up to date at start-up. It holds at most 2,000,000 entries. The file also records the hidden-file and exclusion settings it was built with: stricter settings prune it at once, looser ones (an exclusion removed, hidden files turned on) discard it and read the locations again, even when no folder changed. A saved file with an unsafe path (not absolute, climbing with `..`, or an entry name that is not a single name) is ignored. Indexing does not enter links or online-only folders below a location.
+  - For locations covered by system search, Folio scans directly for fuzzy, regex and metadata-only queries without tags. It also scans folders outside configured locations directly. Direct scans cover up to 250,000 entries and store nothing. A location the index has not reached yet is read directly too and the panel says so.
+  - Without a settings folder (tests and benchmarks) Folio indexes nothing by itself.
+- **Privacy.** Every result is checked against the file system before it is shown, so a name you can no longer list never appears. Only names are indexed. Folio never reads an online-only cloud file for search, and indexing never downloads one or follows a link out of a location.
+
+## Network locations
+
+Use **Go ▸ Connect to Server…** or the **Network** section of the sidebar. Type `\\server\share`, `smb://server/share` or a WebDAV address, or pick a computer Windows or Bonjour finds on your network and choose one of its shares. Folio saves only the address in `connections.json`. **Folio never sees or stores a password:** Windows shows its own credential prompt and can keep the credential in its credential store, and macOS asks Finder to mount the share and keeps credentials in the Keychain. Disconnect or forget a server from its sidebar row.
+
+- A background check marks each saved server *Online*, *Online · slow*, or *Not answering*. A server that is up is checked every 30 seconds. A server that is down is retried after 5, 10, 20, 40 and then 60 seconds, so an unreachable server is not hammered. **Try now** on the folder banner, or **Try again** in an empty folder, checks at once. At most eight checks wait on stalled servers at the same time.
+- Listing a share never blocks the window. After two seconds a banner says the location is slow and offers **Stop waiting**. A network error that is likely to pass is retried automatically with the same growing pauses, and the error message explains what the system reported (server offline, access denied, a password is needed). Failed copies and moves on a share carry the same explanation.
+- Folders on a share are polled for changes every few seconds because network file systems often send no notifications.
+
+## Cloud storage
+
+Folio recognizes folders managed by OneDrive and other Windows Cloud Files providers, iCloud Drive and other macOS File Provider folders, and by their usual names Dropbox, Google Drive, Box and pCloud. A small icon at the end of a name shows *online only*, *always keep on this device*, *syncing* or *error*, and a warning marks files that look like sync conflict copies. Properties show the same state.
+
+- **Nothing is downloaded by accident.** Listing a folder, thumbnails, previews, search and indexing read only attributes. An online-only file shows a **Download** button in place of a preview. Copying one is refused. Opening a file or choosing **Download** is the only time Folio reads an online-only file.
+- **More ▸ Download (online-only files)** and **Free up space** act on the selection where the provider supports them. Windows also offers **Always keep on this device**. On macOS, use Finder to manage offline retention. A download alone does not pin an iCloud file. The download banner shows progress and offers cancellation.
+- Provider errors (offline, quota full, sign-in needed) appear with an explanation instead of a bare system code.
 
 ## File safety
 
@@ -70,7 +99,7 @@ Preview supports text up to 64 KiB, PNG, JPEG, BMP, GIF and WebP images, and the
 
 ## Saved state
 
-Folio keeps its settings, per-folder view preferences, recent items, the previous session and the operation journal in JSON files in the `Folio` folder of the user configuration directory (`%APPDATA%\Folio` on Windows, `~/Library/Application Support/Folio` on macOS). Set `FOLIO_CONFIG_DIR` to use another folder, for example for tests or measurements; tests and the benchmark tools never touch your real settings.
+Folio keeps its settings, per-folder view preferences, recent items, saved searches, saved servers, the previous session and the operation journal in JSON files in the `Folio` folder of the user configuration directory (`%APPDATA%\Folio` on Windows, `~/Library/Application Support/Folio` on macOS). Set `FOLIO_CONFIG_DIR` to use another folder, for example for tests or measurements; tests and the benchmark tools never touch your real settings.
 
 - Files are written atomically by one background task, so a crash or a quit never leaves a half-written file and an older save never replaces a newer one. Folio writes everything that is still pending before it quits. Frequent changes such as navigation are saved about half a second to a second after the first change.
 - Every file carries a `version`. A file that cannot be read is never silently replaced. A damaged file is moved aside as `<name>.corrupt-<time>` and Folio starts with defaults. A file written by a newer Folio, or one that cannot be read right now, is left untouched and not saved over for that run. Folio shows a notice in each case. Temporary files left by a crash are removed at the next start.
@@ -109,12 +138,15 @@ cargo perf run --suite full --output target/perf/full.json
 cargo perf run --suite operations --output target/perf/transfers.json
 cargo perf run --suite desktop --output target/perf/desktop.json
 cargo perf run --scenario concurrent.io --output target/perf/concurrent.json
+cargo perf run --scenario search.index --output target/perf/search.json
+cargo perf run --scenario search.content --entries 5000 --output target/perf/search-content.json
 ```
 
 Use a new filename for each output. Smoke and full retain the original core workloads of 10,000 and 100,000 real entries. Use `--scenario navigation.large --entries N` for 100 to 1,000,000 entries. The largest fixture can take many minutes and substantial disk space. The default core and transfer runs record 31 samples after three warmups. Override with `--warmups` and `--repetitions`.
 
 - The core reports time to the first batch of up to 256 entries, the full sorted listing, and a case-insensitive filter on that snapshot. Timings exclude compilation, setup, correctness checks and cleanup.
 - Operations measures the production copy path on 64 files of 4 KiB and one 16 MiB file, then verifies contents. Run either workload separately with `--scenario transfer.small_files` or `--scenario transfer.large_files`.
+- Search builds a generated tree (20,000 files by default, 100 to 1,000,000 with `--entries`) and times building the index, reconciling it, name, fuzzy, regular expression and filter queries, a direct scan of an unindexed folder, and an on-demand content search. Each query must find something, so a broken search cannot look fast.
 - Desktop builds with the opt-in `native-benchmark` feature, opens a real 1,000-entry folder and drives navigation, filtering, sorting, scrolling, keyboard selection, thumbnails and previews. Concurrent I/O repeats it while a second process copies and verifies files. These require a working graphical session. Rebuild normally for distribution.
 - Desktop defaults to one launch with 32 scroll and keyboard samples. Timings end at the next GPUI frame callback after matching visible rows. Launch timing includes process creation and notification overhead. The second startup metric starts at Rust main. Neither metric measures physical display presentation. The OS cache state is unknown.
 - The runner samples process resident memory and CPU, normalizing CPU over available logical processors. It measures a four-second idle interval after five seconds of settling. Sampled peaks can miss brief allocations.

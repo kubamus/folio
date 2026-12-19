@@ -10,6 +10,9 @@ use std::{
     time::Duration,
 };
 
+/// Polling interval for network folders, in 400 ms ticks (about 3 seconds).
+const NETWORK_CHECK_TICKS: u32 = 8;
+
 // A watcher can join a native thread on drop. Retire it on the worker pool.
 struct Watch {
     handle: Option<notify::RecommendedWatcher>,
@@ -51,9 +54,20 @@ impl Browser {
                 executor,
             })
         });
+        // Network file systems often deliver no change events for other
+        // people's edits, so they are checked often instead of rarely.
+        let watched_path = path.clone();
+        let on_network =
+            cx.background_spawn(async move { folio_platform::is_network_path(&watched_path) });
         cx.spawn(async move |this, cx| {
             let watch = work.await.ok();
-            let check_interval = if watch.is_some() { 75 } else { 10 };
+            let check_interval = if on_network.await {
+                NETWORK_CHECK_TICKS
+            } else if watch.is_some() {
+                75
+            } else {
+                10
+            };
             let initial = path.clone();
             let mut last_change = cx
                 .background_spawn(async move {

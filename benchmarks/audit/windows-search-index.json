@@ -1,0 +1,144 @@
+{
+  "workload": {
+    "schema": 1,
+    "fixture_version": 1,
+    "scenario": "search.index",
+    "profile": "release",
+    "cache": "Fixture just created. OS cache state unknown",
+    "entries": 20000,
+    "warmups": 1,
+    "os": "windows",
+    "arch": "x86_64",
+    "machine": 10231544537050835157
+  },
+  "commit": "c712426bcd4bcbfaac4954e31a148b3ef55e2868",
+  "dirty": true,
+  "first_batch_ns": [],
+  "complete_ns": [],
+  "filter_ns": [],
+  "samples": {
+    "search.filter_complete_ns": [
+      42431500,
+      35888400,
+      36735500,
+      36183000,
+      36425800,
+      42112500,
+      42944900
+    ],
+    "search.filter_first_ns": [
+      41723600,
+      35336400,
+      36296700,
+      35601900,
+      36018200,
+      41660600,
+      42538800
+    ],
+    "search.fuzzy_complete_ns": [
+      14751100,
+      8172100,
+      8086600,
+      8246400,
+      8196100,
+      8298700,
+      12410800
+    ],
+    "search.fuzzy_first_ns": [
+      14747000,
+      8169300,
+      8082300,
+      8242800,
+      8193200,
+      8295000,
+      12404900
+    ],
+    "search.index_build_ns": [
+      41559000,
+      44616800,
+      40229100,
+      43895200,
+      43796200,
+      43955200,
+      39656400
+    ],
+    "search.live_scan_complete_ns": [
+      43430400,
+      41384700,
+      42111900,
+      44000700,
+      41917500,
+      41744000,
+      40640900
+    ],
+    "search.name_common_complete_ns": [
+      57737400,
+      57448500,
+      56975300,
+      58301400,
+      67824000,
+      60416700,
+      59037600
+    ],
+    "search.name_common_first_ns": [
+      57068200,
+      57011600,
+      56566000,
+      57906000,
+      67424400,
+      60031900,
+      58553900
+    ],
+    "search.name_complete_ns": [
+      1060600,
+      1071900,
+      1013000,
+      1029800,
+      1930000,
+      1144100,
+      1174900
+    ],
+    "search.name_first_ns": [
+      1058100,
+      1069400,
+      1010300,
+      1027100,
+      1926400,
+      1141600,
+      1172100
+    ],
+    "search.reconcile_unchanged_ns": [
+      10541300,
+      10335100,
+      10695400,
+      10995600,
+      10396200,
+      11107200,
+      10858600
+    ],
+    "search.regex_complete_ns": [
+      2186900,
+      1386300,
+      2142300,
+      1441100,
+      1475800,
+      1516500,
+      2289500
+    ],
+    "search.regex_first_ns": [
+      2172000,
+      1378200,
+      2129600,
+      1432100,
+      1377600,
+      1497600,
+      2165800
+    ]
+  },
+  "host": {
+    "cpu": "Intel(R) Core(TM) i9-10900K CPU @ 3.70GHz",
+    "logical_processors": "20",
+    "os_version": "Windows 11 Pro",
+    "ram_bytes": "34205356032"
+  }
+}

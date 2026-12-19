@@ -219,6 +219,22 @@ impl Browser {
             );
         }
 
+        // Saved searches
+        let smart_folders = self.smart_folders(cx);
+        if !smart_folders.is_empty() {
+            sidebar = sidebar.child(
+                div()
+                    .mt_3()
+                    .px_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Smart folders"),
+            );
+            for folder in smart_folders {
+                sidebar = sidebar.child(folder);
+            }
+        }
+
         // Expandable folder tree rooted at Home
         sidebar = sidebar.child(
             div()
@@ -338,6 +354,9 @@ impl Browser {
                         .child(capacity),
                 ),
             );
+        }
+        for row in self.network_section(cx) {
+            sidebar = sidebar.child(row);
         }
         sidebar.overflow_y_scrollbar()
     }

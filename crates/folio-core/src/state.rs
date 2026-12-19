@@ -11,7 +11,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, Document};
+use crate::{
+    search::SearchSettings,
+    store::{self, Document},
+};
 
 mod folder_prefs;
 mod session;
@@ -221,6 +224,7 @@ pub struct Settings {
     pub max_concurrent_transfers: usize,
     pub toolbar_items: Vec<ToolbarItem>,
     pub shortcuts: BTreeMap<String, String>,
+    pub search: SearchSettings,
 }
 
 impl Default for Settings {
@@ -236,6 +240,7 @@ impl Default for Settings {
             max_concurrent_transfers: 2,
             toolbar_items: ToolbarItem::ALL.to_vec(),
             shortcuts: default_shortcuts(),
+            search: SearchSettings::default(),
         }
     }
 }
@@ -292,6 +297,7 @@ impl Settings {
     pub fn normalized(mut self) -> Self {
         self.max_concurrent_transfers = self.max_concurrent_transfers.clamp(1, 8);
         self.confirm_permanent_delete = true;
+        self.search = self.search.normalized();
         if self.toolbar_items.is_empty() {
             self.toolbar_items = ToolbarItem::ALL.to_vec();
         }
@@ -528,6 +534,8 @@ mod tests {
         check::<RecentHistory>();
         check::<SessionState>();
         check::<crate::journal::Journal>();
+        check::<crate::search::SavedSearches>();
+        check::<crate::network::Connections>();
     }
 
     #[test]

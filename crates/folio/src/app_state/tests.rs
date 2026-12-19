@@ -641,6 +641,8 @@ fn every_state_file_has_a_distinct_name() {
         StateFile::Recent,
         StateFile::Session,
         StateFile::Journal,
+        StateFile::SavedSearches,
+        StateFile::Connections,
     ]
     .map(StateFile::file_name);
     let mut unique = names.to_vec();

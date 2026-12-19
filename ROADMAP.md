@@ -149,38 +149,40 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 **Goal:** Provide fast file discovery and reliable access to local, network, and cloud-backed files.
 
+**Status** — Implemented, with live validation outstanding. Checked items have core, platform and headless GPUI tests. Unchecked items depend on a live provider, server or OS service that automated tests cannot stand in for: Windows Search and Spotlight queries, network discovery and connecting through the OS credential prompt, OneDrive and iCloud states and actions, and running the macOS code at all (it is only compile-checked on Windows). Each is listed under [Phase 3 live validation](#phase-3-live-validation). The phase exit criteria stay unmet until they pass. See [Search and indexing](README.md#search-and-indexing), [Network locations](README.md#network-locations) and [Cloud storage](README.md#cloud-storage).
+
 ### Search and indexing
 
-- [ ] System-wide indexed filename search across configured accessible locations.
+- [x] System-wide indexed filename search across configured accessible locations.
 - [ ] Integrate with Windows Search and macOS Spotlight where supported.
-- [ ] Provide an indexing strategy for locations not covered by native search, without unnecessary duplicate indexing.
-- [ ] Incremental index updates, background scans, and reconciliation after missed filesystem events.
-- [ ] Full-text content search for supported file formats.
-- [ ] Fuzzy matching and regular expression search.
-- [ ] Search by size, date, file type, metadata, and supported tags.
-- [ ] Saved searches and Smart Folder equivalents.
-- [ ] Instant, progressively rendered results with cancellation and useful ranking.
-- [ ] Configurable indexed locations, exclusions, and index maintenance controls.
-- [ ] Respect file permissions and avoid leaking inaccessible filenames or indexed content.
+- [x] Provide an indexing strategy for locations not covered by native search, without unnecessary duplicate indexing.
+- [x] Incremental index updates, background scans, and reconciliation after missed filesystem events.
+- [x] Full-text content search for supported file formats.
+- [x] Fuzzy matching and regular expression search.
+- [x] Search by size, date, file type, metadata, and supported tags.
+- [x] Saved searches and Smart Folder equivalents.
+- [x] Instant, progressively rendered results with cancellation and useful ranking.
+- [x] Configurable indexed locations, exclusions, and index maintenance controls.
+- [x] Respect file permissions and avoid leaking inaccessible filenames or indexed content.
 
 ### Network and remote storage
 
-- [ ] Browse mounted SMB network shares and Windows UNC paths.
+- [x] Browse mounted SMB network shares and Windows UNC paths.
 - [ ] Network device and share discovery where supported.
 - [ ] Connect to remote servers and manage supported network connections.
-- [ ] Handle slow, disconnected, and reconnecting network locations without blocking the UI.
-- [ ] Support external changes, permissions, and transfer failures on network filesystems.
+- [x] Handle slow, disconnected, and reconnecting network locations without blocking the UI.
+- [x] Support external changes, permissions, and transfer failures on network filesystems.
 - [ ] Store connection credentials using the system credential store where required.
 
 ### Cloud storage
 
 - [ ] Integrate with filesystem-backed OneDrive and iCloud Drive locations.
-- [ ] Recognize other filesystem-backed cloud providers where supported.
+- [x] Recognize other filesystem-backed cloud providers where supported.
 - [ ] Show online-only, locally available, pinned, syncing, and error states where exposed by the provider.
-- [ ] Open or hydrate online-only files on explicit user action.
+- [x] Open or hydrate online-only files on explicit user action.
 - [ ] Support download, keep-offline, and free-local-space actions where public provider APIs permit.
-- [ ] Handle offline access, sync conflicts, placeholders, and provider-specific errors.
-- [ ] Avoid accidental hydration during thumbnail generation, folder scans, or indexing.
+- [x] Handle offline access, sync conflicts, placeholders, and provider-specific errors.
+- [x] Avoid accidental hydration during thumbnail generation, folder scans, or indexing.
 
 ### Deferred Phase 1 OS, hardware, and benchmark validation
 
@@ -193,6 +195,20 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 - [ ] High-DPI rendering, scaling, and multi-monitor support.
 - [x] Implement the agent-accessible benchmark runner described in **Performance benchmark harness** below before substantial optimization work.
 - [x] Add end-to-end startup, navigation, scrolling, input latency, memory, CPU, and file-operation benchmarks; establish the first measured baseline on each platform.
+
+### Phase 3 live validation
+
+These need a real service, server, account or macOS machine. Folio must be run against test shares and test accounts, never a person's real data.
+
+- [ ] Windows Search: compare results with Explorer across indexed folders and verify automatic fallback in the app. A Windows 11 probe confirmed two multiword filename matches in the public Start Menu against the filesystem, including localized shell folder names. The isolated test folder correctly reported no native coverage.
+- [ ] Spotlight: confirm `mdfind` scoped queries, tag searches and `mdutil` status on macOS, including volumes with indexing disabled.
+- [ ] macOS: run the whole Phase 3 test suite and the search benchmark on a Mac. The macOS search, network and cloud code has only been compile-checked.
+- [ ] Network: browse, reconnect and disconnect a real SMB share on Windows and macOS, including a server that goes offline mid-listing.
+- [ ] Network: connect through the Windows credential prompt and the macOS Keychain flow, and confirm Folio never sees or stores the password.
+- [ ] Network: device and share discovery on a real network (Windows network neighbourhood, macOS Bonjour).
+- [ ] Cloud: OneDrive on Windows and iCloud Drive on macOS show online-only, local, pinned, syncing and error states, and download, keep-offline and free-space act on a test account without hydrating anything else.
+- [ ] Cloud: a folder scan, thumbnails, previews and indexing of a large online-only folder download nothing.
+
 
 **Exit criteria:** Users can quickly find accessible files, work with network shares and cloud-backed folders, and distinguish local from remote content without freezes or accidental bulk downloads.
 

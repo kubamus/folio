@@ -12,8 +12,20 @@ use windows_sys::Win32::Storage::FileSystem::{
     PROGRESS_CONTINUE,
 };
 
+mod cloud;
 mod drag;
+mod native_search;
+mod network;
+pub(crate) use cloud::classify_cloud_code;
+pub use cloud::{
+    cloud_free_space, cloud_keep_on_device, cloud_start_download, cloud_state, sync_roots,
+};
 pub use drag::{prepare_drag, start_drag};
+pub use native_search::{native_coverage, native_search};
+pub(crate) use network::classify_network_code;
+pub use network::{
+    connect_share, disconnect_share, discover_servers, is_network_path, list_shares,
+};
 
 pub type Recycled = trash::TrashItem;
 
