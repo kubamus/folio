@@ -2,27 +2,47 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardWriting, NSWorkspace};
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs,
     io::{self, Read, Write},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
+    time::Duration,
 };
 
 mod cloud;
+mod context_menu;
+mod inspect;
+mod inspect_text;
 mod native_search;
 mod network;
+mod packages;
+mod shell_actions;
+mod tag_plist;
+mod tags;
+mod tool;
+mod xattr;
 pub(crate) use cloud::classify_cloud_code;
 pub use cloud::{
     cloud_free_space, cloud_keep_on_device, cloud_start_download, cloud_state, sync_roots,
 };
+pub use inspect::{ExtendedAttribute, access_control_list, extended_attributes, quarantine_info};
+pub use inspect_text::{AclAction, AclEntry, AclPrincipal, QuarantineInfo};
 pub use native_search::{native_coverage, native_search};
 pub(crate) use network::classify_network_code;
 pub use network::{
     connect_share, disconnect_share, discover_servers, is_network_path, list_shares,
 };
+pub use packages::{PackageInfo, PackageKind, is_hidden_item, launch_application, package_info};
+pub(crate) use shell_actions::{
+    platform_action_available, platform_item_action, platform_place, platform_terminal,
+};
+pub use tags::{FinderTag, TagColor, finder_tags, set_finder_tags};
+
+/// `chflags` finishes at once. This only ends a stuck program.
+const FLAGS_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct Recycled {
@@ -220,6 +240,12 @@ pub fn accent_rgb() -> Option<u32> {
 }
 
 pub fn quick_look_thumbnail(path: &Path, edge: u32) -> io::Result<Vec<u8>> {
+    // Quick Look reads the file, which would make a cloud provider download it.
+    if super::is_placeholder(path, &fs::symlink_metadata(path)?) {
+        return Err(io::Error::other(
+            "This item is stored online only. Folio does not download files for thumbnails.",
+        ));
+    }
     let output = tempfile::tempdir()?;
     let size = edge.clamp(64, 2048).to_string();
     let status = Command::new("/usr/bin/qlmanage")
@@ -279,67 +305,20 @@ pub fn create_platform_link(target: &Path, link_path: &Path) -> io::Result<()> {
 
 pub fn set_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
     let flag = if hidden { "hidden" } else { "nohidden" };
-    let output = Command::new("/usr/bin/chflags")
-        .arg(flag)
-        .arg(path)
-        .output()?;
-    if output.status.success() {
+    // `-h` changes a symbolic link itself, never the item it points to. The
+    // flag name comes first, so `chflags` cannot read the path as an option.
+    let mut command = Command::new("/usr/bin/chflags");
+    command.arg("-h").arg(flag).arg(path);
+    let outcome = tool::run_tool(command, FLAGS_TIMEOUT)?;
+    if outcome.success {
         Ok(())
     } else {
-        Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
+        Err(io::Error::other(outcome.diagnostics.trim().to_owned()))
     }
 }
 
 pub(crate) fn platform_metadata(path: &Path) -> Vec<(String, String)> {
-    use std::os::macos::fs::MetadataExt;
-    let mut rows = Vec::new();
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        rows.push(("Inode".into(), meta.st_ino().to_string()));
-        rows.push(("Hard links".into(), meta.st_nlink().to_string()));
-        rows.push((
-            "UID / GID".into(),
-            format!("{} / {}", meta.st_uid(), meta.st_gid()),
-        ));
-        let flags = meta.st_flags();
-        if flags != 0 {
-            rows.push(("BSD flags".into(), format!("0x{flags:X}")));
-        }
-    }
-    if let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) {
-        // Query extended attribute names length without following symlinks.
-        let len = unsafe {
-            libc::listxattr(
-                c_path.as_ptr(),
-                std::ptr::null_mut(),
-                0,
-                libc::XATTR_NOFOLLOW,
-            )
-        };
-        if len > 0 {
-            let mut buf = vec![0u8; len as usize];
-            let read = unsafe {
-                libc::listxattr(
-                    c_path.as_ptr(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    libc::XATTR_NOFOLLOW,
-                )
-            };
-            if read > 0 {
-                let names: Vec<_> = buf[..read as usize]
-                    .split(|&b| b == 0)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect();
-                if !names.is_empty() {
-                    rows.push(("Extended attributes".into(), names.join(", ")));
-                }
-            }
-        }
-    }
-    rows
+    inspect::metadata_rows(path)
 }
 
 pub fn default_application_for(path: &Path) -> Option<PathBuf> {
@@ -350,65 +329,66 @@ pub fn default_application_for(path: &Path) -> Option<PathBuf> {
         .map(|p| PathBuf::from(p.to_string()))
 }
 
+/// Open `path` as a double-click in Finder does: an application bundle
+/// launches, a document package opens in its application and a file opens in
+/// its default application. Call on a worker thread.
 pub fn open_default(path: &Path) -> io::Result<()> {
-    let status = Command::new("/usr/bin/open").arg(path).status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            "Could not open item with default application",
-        ))
-    }
+    fs::symlink_metadata(path)?;
+    tool::run_open(
+        &[tool::operand(path).as_os_str()],
+        "Could not open the item with its default application",
+    )
 }
 
 pub fn open_with(path: &Path, app: &Path) -> io::Result<()> {
-    let status = Command::new("/usr/bin/open")
-        .arg("-a")
-        .arg(app)
-        .arg(path)
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "Could not open item with {}",
-            app.display()
-        )))
-    }
+    fs::symlink_metadata(path)?;
+    tool::run_open(
+        &[
+            OsStr::new("-a"),
+            tool::operand(app).as_os_str(),
+            tool::operand(path).as_os_str(),
+        ],
+        &format!("Could not open the item with {}", app.display()),
+    )
 }
 
+/// Show `path` selected in a Finder window. A package is selected, not opened.
 pub fn reveal_in_system(path: &Path) -> io::Result<()> {
-    let status = Command::new("/usr/bin/open").arg("-R").arg(path).status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("Could not reveal item in Finder"))
-    }
+    fs::symlink_metadata(path)?;
+    tool::run_open(
+        &[OsStr::new("-R"), tool::operand(path).as_os_str()],
+        "Could not reveal the item in Finder",
+    )
 }
 
-pub fn list_open_with_apps(_path: &Path) -> Vec<super::OpenWithApp> {
-    let mut apps = Vec::new();
-    for dir in [
-        Path::new("/Applications"),
-        Path::new("/System/Applications"),
-    ] {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().is_some_and(|e| e == "app")
-                && let Some(stem) = p.file_stem()
-            {
-                apps.push(super::OpenWithApp {
-                    name: stem.to_string_lossy().into_owned(),
-                    path: p,
-                });
-            }
-        }
-    }
-    apps.sort_by_key(|a| a.name.to_lowercase());
-    apps.dedup_by(|a, b| a.name == b.name);
+/// Applications that Launch Services offers for `path`, the default first.
+pub fn list_open_with_apps(path: &Path) -> Vec<super::OpenWithApp> {
+    let Ok(text) = super::checked_text(path) else {
+        return Vec::new();
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+    let mut apps: Vec<_> = NSWorkspace::sharedWorkspace()
+        .URLsForApplicationsToOpenURL(&url)
+        .iter()
+        .filter_map(|application| application.path())
+        .map(|application| PathBuf::from(application.to_string()))
+        .filter_map(|application| {
+            let name = application.file_stem()?.to_string_lossy().into_owned();
+            Some(super::OpenWithApp {
+                name,
+                path: application,
+            })
+        })
+        .collect();
+    let default_program = default_application_for(path);
+    // `false` sorts first, which puts the default application on top.
+    apps.sort_by_key(|app| {
+        (
+            Some(&app.path) != default_program.as_ref(),
+            app.name.to_lowercase(),
+        )
+    });
+    apps.dedup_by(|later, earlier| later.path == earlier.path);
     apps.truncate(24);
     apps
 }

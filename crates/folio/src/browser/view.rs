@@ -35,6 +35,7 @@ actions!(
         NewWindow,
         EditAddress,
         FilterFolder,
+        FocusSidebar,
         Dismiss,
         ToggleHidden,
         PreviousRow,
@@ -74,6 +75,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             browser,
         ),
         KeyBinding::new("escape", Dismiss, browser),
+        KeyBinding::new("shift-f6", FocusSidebar, browser),
         KeyBinding::new("up", PreviousRow, list),
         KeyBinding::new("down", NextRow, list),
         KeyBinding::new("home", FirstRow, list),
@@ -386,6 +388,22 @@ impl Browser {
                     this.open_selected(window, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    // Like Explorer and Finder: a right click on an item outside the
+                    // selection selects it first, so the menu acts on what was clicked.
+                    if this.generation != generation
+                        || this.rows.get(position) != Some(&id)
+                        || this.commands.editing.is_some()
+                        || this.selection.contains(position)
+                    {
+                        return;
+                    }
+                    this.focus.focus(window, cx);
+                    this.select_with(position, false, false, cx);
+                }),
+            )
             .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .external_drag_payload::<FileDrag>(|drag, _, _| {
                 Some(ExternalDragPayload::Files(FileDragPaths::new(drag.items())))
@@ -542,7 +560,7 @@ impl Browser {
                 )
                 .vertical_scrollbar(&self.scroll);
         }
-        panel
+        self.with_context_menu(panel, cx)
     }
     #[cfg(windows)]
     fn export_drag(&mut self, drag: FileDrag, cx: &mut Context<Self>) {
@@ -696,6 +714,15 @@ impl Render for Browser {
                 focus_input(&this.filter, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_hidden(cx)))
+            .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
+                if this.sidebar_start.is_focused(window) {
+                    this.focus.focus(window, cx);
+                } else if !this.places.folders.is_empty() {
+                    this.sidebar = true;
+                    this.sidebar_start.focus(window, cx);
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.media.quick_look {
                     this.media.quick_look = false;
@@ -779,6 +806,7 @@ impl Render for Browser {
             }
         };
         let root = self.install_actions(root, cx);
+        let root = self.install_native_actions(root, cx);
         self.search_actions(root, cx)
             .relative()
             .children(self.state_notices_banner(cx))
@@ -807,6 +835,10 @@ impl Render for Browser {
             .when_some(self.notice.clone(), |panel, notice| {
                 panel.child(
                     h_flex()
+                        .id("notice")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
                         .px_3()
                         .py_1()
                         .gap_2()

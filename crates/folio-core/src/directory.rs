@@ -55,7 +55,10 @@ impl Entry {
                 kind,
             )
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let hidden = name.as_encoded_bytes().starts_with(b".")
+            || folio_platform::is_hidden_item(Path::new(&name), &entry.metadata()?);
+        #[cfg(not(any(windows, target_os = "macos")))]
         let hidden = name.as_encoded_bytes().starts_with(b".");
 
         Ok(Self { name, kind, hidden })
@@ -312,6 +315,23 @@ impl Scan {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_hidden_flag_is_respected_without_renaming() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("report");
+        fs::write(&path, b"report").unwrap();
+        for hidden in [true, false] {
+            folio_platform::set_hidden_attribute(&path, hidden).unwrap();
+            let entry = fs::read_dir(root.path()).unwrap().next().unwrap().unwrap();
+            assert_eq!(Entry::read(entry).unwrap().is_hidden(), hidden);
+            assert_eq!(
+                folio_platform::read_attributes(&path).unwrap().hidden,
+                hidden
+            );
+        }
+    }
 
     #[test]
     fn matching_never_replaces_invalid_bytes_in_the_native_name() {

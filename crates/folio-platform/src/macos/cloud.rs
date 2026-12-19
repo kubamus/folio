@@ -16,13 +16,13 @@ use crate::{CloudAvailability, CloudIssue, CloudState, SyncRoot};
 
 const SF_DATALESS: u32 = 0x4000_0000;
 
-fn file_url(path: &Path) -> io::Result<Retained<NSURL>> {
+pub(super) fn file_url(path: &Path) -> io::Result<Retained<NSURL>> {
     Ok(NSURL::fileURLWithPath(&NSString::from_str(
         super::super::checked_text(path)?,
     )))
 }
 
-fn flag(
+pub(super) fn flag(
     values: &objc2_foundation::NSDictionary<objc2_foundation::NSString, AnyObject>,
     key: &NSString,
 ) -> bool {

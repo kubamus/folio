@@ -12,10 +12,18 @@ use windows_sys::Win32::Storage::FileSystem::{
     PROGRESS_CONTINUE,
 };
 
+mod associations;
 mod cloud;
+mod com;
 mod drag;
 mod native_search;
 mod network;
+mod shell_actions;
+mod shell_menu;
+mod shell_share;
+mod shell_thread;
+mod thumbnails;
+pub use associations::{default_application_for, list_open_with_apps};
 pub(crate) use cloud::classify_cloud_code;
 pub use cloud::{
     cloud_free_space, cloud_keep_on_device, cloud_start_download, cloud_state, sync_roots,
@@ -25,6 +33,9 @@ pub use native_search::{native_coverage, native_search};
 pub(crate) use network::classify_network_code;
 pub use network::{
     connect_share, disconnect_share, discover_servers, is_network_path, list_shares,
+};
+pub(crate) use shell_actions::{
+    platform_action_available, platform_item_action, platform_place, platform_terminal,
 };
 
 pub type Recycled = trash::TrashItem;
@@ -368,17 +379,17 @@ pub fn accent_rgb() -> Option<u32> {
     (result >= 0).then_some(color & 0x00ff_ffff)
 }
 
-pub fn quick_look_thumbnail(path: &Path, _edge: u32) -> io::Result<Vec<u8>> {
+/// A picture of the file from the Shell's thumbnail providers, as encoded image
+/// bytes. PDFs are rendered by Windows' own PDF renderer instead, which gives
+/// a sharper first page than the Shell thumbnail.
+pub fn quick_look_thumbnail(path: &Path, edge: u32) -> io::Result<Vec<u8>> {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
     {
         return pdf_page(path);
     }
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Native Quick Look thumbnail is only available for PDFs on Windows",
-    ))
+    thumbnails::shell_thumbnail(path, edge)
 }
 
 pub(crate) fn inspect_platform_link(path: &Path, meta: &fs::Metadata) -> Option<super::LinkInfo> {
@@ -491,18 +502,11 @@ pub(crate) fn platform_metadata(path: &Path) -> Vec<(String, String)> {
     rows
 }
 
-pub fn default_application_for(_path: &Path) -> Option<PathBuf> {
-    None
-}
-
+/// Open `path` with the application that Windows associates with it. This goes
+/// through the Shell instead of `cmd /C start`, which would run characters such
+/// as `&` in a file name as commands.
 pub fn open_default(path: &Path) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    Command::new("cmd")
-        .creation_flags(0x08000000)
-        .args(["/C", "start", ""])
-        .arg(path)
-        .spawn()?;
-    Ok(())
+    shell_actions::open_with_shell(path.as_os_str())
 }
 
 pub fn open_with(path: &Path, app: &Path) -> io::Result<()> {
@@ -517,16 +521,15 @@ pub fn reveal_in_system(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn list_open_with_apps(_path: &Path) -> Vec<super::OpenWithApp> {
-    let mut apps = Vec::new();
-    if let Some(sys) = std::env::var_os("SystemRoot") {
-        let notepad = PathBuf::from(&sys).join("notepad.exe");
-        if notepad.exists() {
-            apps.push(super::OpenWithApp {
-                name: "Notepad".into(),
-                path: notepad,
-            });
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_missing_item_fails_instead_of_running_a_shell_command() {
+        // The `&` would end a `cmd /C start` command and run what follows.
+        let folder = tempfile::tempdir().unwrap();
+        let missing = folder.path().join("notes&echo-injected.txt");
+        assert!(open_default(&missing).is_err());
     }
-    apps
 }

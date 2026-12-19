@@ -21,7 +21,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Places {
-    folders: Vec<(String, PathBuf)>,
+    pub(super) folders: Vec<(String, PathBuf)>,
     pins: Vec<PathBuf>,
     volumes: Vec<Volume>,
     expanded_tree: HashSet<PathBuf>,
@@ -189,8 +189,8 @@ impl Browser {
             .gap_1()
             .p_2()
             .text_sm();
-        for (label, path) in &self.places.folders {
-            sidebar = sidebar.child(self.location(
+        for (index, (label, path)) in self.places.folders.iter().enumerate() {
+            let button = self.location(
                 label.clone(),
                 path,
                 if path == &self.home {
@@ -199,7 +199,12 @@ impl Browser {
                     IconName::Folder
                 },
                 cx,
-            ));
+            );
+            sidebar = sidebar.child(if index == 0 {
+                button.track_focus(&self.sidebar_start)
+            } else {
+                button
+            });
         }
         let pinned = self.places.pins.iter().any(|pin| pin == self.path());
         sidebar = sidebar.child(div().h_2()).child(
@@ -302,6 +307,7 @@ impl Browser {
                             )
                             .child(div().flex_1().min_w_0().truncate().child(name)),
                     )
+                    .accessibility_label(format!("Open recent {}", item.path.display()))
                     .tooltip(tooltip)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if is_dir {
@@ -358,6 +364,7 @@ impl Browser {
         for row in self.network_section(cx) {
             sidebar = sidebar.child(row);
         }
+        sidebar = sidebar.child(self.system_places_section(cx));
         sidebar.overflow_y_scrollbar()
     }
 
@@ -378,6 +385,12 @@ impl Browser {
                 .filter_map(|entry| {
                     let name = entry.file_name();
                     if !show_hidden && name.as_encoded_bytes().starts_with(b".") {
+                        return None;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if !show_hidden
+                        && folio_platform::is_hidden_item(Path::new(&name), &entry.metadata().ok()?)
+                    {
                         return None;
                     }
                     entry
@@ -448,6 +461,7 @@ impl Browser {
                         .min_w_0()
                         .justify_start()
                         .selected(self.path() == path)
+                        .accessibility_label(format!("Open tree folder {}", path.display()))
                         .child(
                             h_flex()
                                 .gap_1()

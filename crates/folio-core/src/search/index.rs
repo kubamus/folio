@@ -389,7 +389,12 @@ fn hidden(_name: &str, metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & (HIDDEN | SYSTEM) != 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn hidden(name: &str, metadata: &fs::Metadata) -> bool {
+    folio_platform::is_hidden_item(Path::new(name), metadata)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn hidden(name: &str, _metadata: &fs::Metadata) -> bool {
     name.starts_with('.')
 }

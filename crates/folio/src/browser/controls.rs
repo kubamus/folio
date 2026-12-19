@@ -434,6 +434,7 @@ impl Browser {
             "Undo"
         };
         let preview = self.media.open;
+        let system_actions = self.system_actions_for_menu(cx);
         let sidebar = self.sidebar;
         let compact = self.is_compact(cx);
         let appearance = crate::appearance(cx);
@@ -584,14 +585,15 @@ impl Browser {
             .child(
                 tool("more", "More file actions", IconName::Ellipsis).dropdown_menu(
                     move |menu, _, _| {
-                        menu.action_context(file_focus.clone())
+                        let menu = menu
+                            .action_context(file_focus.clone())
                             .menu_with_enable(
                                 "Open with system",
                                 Box::new(OpenSystem),
                                 selected == 1,
                             )
                             .menu_with_enable(
-                                "Reveal in Finder / Explorer",
+                                format!("Reveal in {}", super::native::file_manager_name()),
                                 Box::new(RevealInSystem),
                                 selected <= 1,
                             )
@@ -666,7 +668,8 @@ impl Browser {
                                 "Delete permanently…",
                                 Box::new(DeleteForever),
                                 selected > 0 && !busy,
-                            )
+                            );
+                        system_actions(menu)
                     },
                 ),
             )

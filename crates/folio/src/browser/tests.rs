@@ -1134,6 +1134,11 @@ async fn state_notices_show_in_the_window_until_dismissed(cx: &mut TestAppContex
     });
     frame(cx, window, |w, cx| {
         assert!(w.find("dismiss-state-notices").visible());
+        assert_eq!(w.find("state-notices").role(), Some(Role::Status));
+        assert_eq!(
+            w.find("state-notices").label(),
+            Some("Settings were damaged and set aside.")
+        );
         assert_eq!(AppState::get(cx).unwrap().notices.len(), 1);
         w.click("dismiss-state-notices", cx);
     });
@@ -1578,4 +1583,330 @@ async fn online_only_files_show_a_cloud_state_and_are_never_previewed(cx: &mut T
         assert!(view.downloads.is_none());
         assert_eq!(view.notice.as_deref(), Some("Download finished."));
     });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: system integration, context menu and accessibility
+// ---------------------------------------------------------------------------
+
+use folio_platform::NativeAction;
+use std::sync::{Arc, Mutex};
+
+type NativeCalls = Arc<Mutex<Vec<(NativeAction, std::path::PathBuf)>>>;
+
+/// Replaces the platform with a recorder, so that no system dialog opens.
+/// `unavailable` lists the actions this pretend system does not offer;
+/// `fail` makes every action fail the way a refused dialog would.
+fn record_native_actions(
+    unavailable: &'static [NativeAction],
+    fail: bool,
+    cx: &mut TestAppContext,
+) -> NativeCalls {
+    let calls = NativeCalls::default();
+    let recorded = calls.clone();
+    cx.update(|cx| {
+        super::native::install_services_for_test(
+            move |action, path| {
+                recorded.lock().unwrap().push((action, path.to_owned()));
+                if fail {
+                    Err(std::io::Error::other("The system said no."))
+                } else {
+                    Ok(())
+                }
+            },
+            move |action| !unavailable.contains(&action),
+            cx,
+        )
+    });
+    calls
+}
+
+/// The system places are at the end of the sidebar, below the fold of a
+/// small window.
+fn scroll_sidebar_to_end(window: &mut Window, cx: &mut App) {
+    // Scrolling over any button in the sidebar scrolls the sidebar.
+    window.scroll(
+        "pin",
+        gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -200.)),
+        cx,
+    );
+}
+
+fn click_label(window: &mut Window, label: &str, cx: &mut App) {
+    let id = window.find_by_label(label).path().last().unwrap().clone();
+    window.click(id, cx);
+}
+
+#[gpui_kit::test]
+async fn right_click_selects_the_item_and_offers_the_system_actions(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"a").unwrap();
+    fs::write(root.path().join("b.txt"), b"b").unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |window, cx| {
+        assert_eq!(window.find_by_label("b.txt").selected(), Some(false));
+        let id = window.find_by_label("b.txt").path().last().unwrap().clone();
+        window.right_click(id, cx);
+    });
+    frame(cx, window, |window, cx| {
+        assert_eq!(window.find_by_label("b.txt").selected(), Some(true));
+        for label in [
+            "Open with…",
+            "Share…",
+            "Open terminal here",
+            "More system options…",
+            "System properties…",
+            NativeAction::Preview.label(),
+        ] {
+            assert!(window.try_find_by_label(label).is_some(), "{label}");
+        }
+        click_label(window, "Share…", cx);
+    });
+    frame(cx, window, |_, _| {});
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [(NativeAction::Share, root.path().join("b.txt"))]
+    );
+}
+
+#[gpui_kit::test]
+async fn shift_f10_opens_the_context_menu_from_the_keyboard(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"a").unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |window, cx| {
+        window.press("down", cx);
+        window.press("shift-f10", cx);
+    });
+    frame(cx, window, |window, cx| {
+        assert!(window.try_find_by_label("More system options…").is_some());
+        click_label(window, "More system options…", cx);
+    });
+    frame(cx, window, |_, _| {});
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [(NativeAction::ContextMenu, root.path().join("a.txt"))]
+    );
+}
+
+#[gpui_kit::test]
+async fn system_actions_only_apply_to_one_item_at_a_time(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"a").unwrap();
+    fs::write(root.path().join("b.txt"), b"b").unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, browser) = open(root.path(), cx).await;
+
+    frame(cx, window, |window, cx| {
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+    });
+    browser.update(cx, |browser, cx| {
+        browser.execute_native_palette_command("native_share", cx);
+    });
+    frame(cx, window, |window, _| {
+        let notice = window.find("notice").label().unwrap().to_owned();
+        assert!(notice.contains("one item at a time"), "{notice}");
+        assert_eq!(window.find("notice").role(), Some(Role::Status));
+    });
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn choosing_an_application_requires_a_file(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::create_dir(root.path().join("Projects")).unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, browser) = open(root.path(), cx).await;
+    frame(cx, window, |window, cx| window.press("down", cx));
+    browser.update(cx, |browser, cx| {
+        browser.execute_native_palette_command("native_open_with", cx);
+    });
+    frame(cx, window, |window, _| {
+        assert!(
+            window
+                .find("notice")
+                .label()
+                .unwrap()
+                .contains("Select a file")
+        );
+    });
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_terminal_opens_in_the_selected_folder_or_else_the_shown_one(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let folder = root.path().join("Projects");
+    fs::create_dir(&folder).unwrap();
+    fs::write(root.path().join("note.txt"), b"x").unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, browser) = open(root.path(), cx).await;
+
+    // Folders sort first, so the first row is the folder.
+    frame(cx, window, |window, cx| window.press("down", cx));
+    browser.update(cx, |browser, cx| {
+        browser.execute_native_palette_command("native_terminal", cx);
+    });
+    frame(cx, window, |window, cx| window.press("down", cx));
+    browser.update(cx, |browser, cx| {
+        browser.execute_native_palette_command("native_terminal", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            (NativeAction::Terminal, folder),
+            (NativeAction::Terminal, root.path().to_owned())
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn actions_the_system_does_not_offer_are_hidden_everywhere(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"a").unwrap();
+    record_native_actions(&[NativeAction::Share, NativeAction::Trash], false, cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |window, cx| {
+        assert!(window.try_find("system-devices").is_some());
+        assert!(window.try_find("system-network").is_some());
+        assert!(window.try_find("system-trash").is_none());
+        let id = window.find_by_label("a.txt").path().last().unwrap().clone();
+        window.right_click(id, cx);
+    });
+    frame(cx, window, |window, cx| {
+        assert!(window.try_find_by_label("Share…").is_none());
+        assert!(window.try_find_by_label("Open with…").is_some());
+        let entries = Browser::native_palette_entries(cx);
+        assert!(entries.iter().all(|(id, _)| *id != "native_share"));
+        assert!(entries.iter().any(|(id, _)| *id == "native_open_with"));
+    });
+}
+
+#[gpui_kit::test]
+async fn system_places_in_the_sidebar_open_in_the_system_file_manager(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, scroll_sidebar_to_end);
+    for id in [
+        "system-devices",
+        "system-network",
+        "system-trash",
+        "system-recents",
+    ] {
+        frame(cx, window, |window, cx| {
+            let label = window.find(id).label().unwrap().to_owned();
+            assert!(
+                label.contains(super::native::file_manager_name()),
+                "{id} says where it opens: {label}"
+            );
+            window.click(id, cx);
+        });
+    }
+    frame(cx, window, |_, _| {});
+    let actions: Vec<_> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(action, _)| *action)
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            NativeAction::Devices,
+            NativeAction::Network,
+            NativeAction::Trash,
+            NativeAction::Recents
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn a_refused_system_action_is_reported_and_the_window_stays_usable(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"a").unwrap();
+    record_native_actions(&[], true, cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, scroll_sidebar_to_end);
+    frame(cx, window, |window, cx| window.click("system-trash", cx));
+    frame(cx, window, |window, cx| {
+        let notice = window.find("notice").label().unwrap().to_owned();
+        assert!(notice.contains("failed") && notice.contains("The system said no."));
+        window.click("dismiss-notice", cx);
+    });
+    frame(cx, window, |window, _| {
+        assert!(window.try_find("notice").is_none());
+        assert!(window.find_by_label("a.txt").visible());
+    });
+}
+
+#[gpui_kit::test]
+async fn every_button_has_an_accessible_name(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"a").unwrap();
+    record_native_actions(&[], false, cx);
+    let (window, _) = open(root.path(), cx).await;
+    frame(cx, window, |window, _| {
+        let unnamed: Vec<_> = window
+            .find_all_by_role(Role::Button)
+            .into_iter()
+            .filter(|button| button.label().is_none_or(str::is_empty))
+            .map(|button| format!("{:?}", button.path()))
+            .collect();
+        assert!(unnamed.is_empty(), "buttons without a name: {unnamed:?}");
+    });
+}
+
+#[gpui_kit::test]
+async fn shift_f6_moves_focus_between_the_sidebar_and_list(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let (window, browser) = open(root.path(), cx).await;
+    frame(cx, window, |window, cx| {
+        window.press("shift-f6", cx);
+        assert!(browser.read(cx).sidebar_start.is_focused(window));
+        window.press("shift-f6", cx);
+        assert!(browser.read(cx).focus.is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
+async fn system_places_can_be_reached_and_used_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let root = tempdir().unwrap();
+    let calls = record_native_actions(&[], false, cx);
+    let (window, _) = open(root.path(), cx).await;
+
+    frame(cx, window, |window, cx| {
+        let mut presses = 0;
+        while window.find("system-trash").focused() != Some(true) {
+            assert!(presses < 100, "Tab never reached the Trash place");
+            window.press("tab", cx);
+            presses += 1;
+        }
+        window.press("enter", cx);
+    });
+    frame(cx, window, |_, _| {});
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(action, _)| *action)
+            .collect::<Vec<_>>(),
+        [NativeAction::Trash]
+    );
 }

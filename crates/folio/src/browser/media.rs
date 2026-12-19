@@ -1,5 +1,6 @@
 use super::{
     Browser,
+    finder::{FinderDetails, FinderServices},
     projection::{Layout, bytes, timestamp},
     syntax::{self, CodeLine, TokenKind},
 };
@@ -94,6 +95,9 @@ pub(super) enum PreviewBody {
         path: PathBuf,
         attrs: Option<folio_platform::FileAttributes>,
         extended: Vec<(String, String)>,
+        open_with_apps: Vec<folio_platform::OpenWithApp>,
+        /// Packages and Finder tags, on systems that have them.
+        finder: FinderDetails,
         is_dir: bool,
     },
 }
@@ -240,13 +244,19 @@ fn read_limited_text(path: &Path) -> io::Result<(String, bool, bool)> {
 
 #[cfg(test)]
 pub(super) fn inspect(path: &Path, properties: bool) -> io::Result<Preview> {
-    inspect_cancellable(path, properties, &AtomicBool::new(false))
+    inspect_cancellable(
+        path,
+        properties,
+        &AtomicBool::new(false),
+        &FinderServices::system(),
+    )
 }
 
 fn inspect_cancellable(
     path: &Path,
     properties: bool,
     cancelled: &AtomicBool,
+    finder: &FinderServices,
 ) -> io::Result<Preview> {
     if cancelled.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
@@ -321,6 +331,12 @@ fn inspect_cancellable(
             path: path.to_owned(),
             attrs: folio_platform::read_attributes(path).ok(),
             extended,
+            open_with_apps: if meta.is_file() && !folio_platform::is_placeholder(path, &meta) {
+                folio_platform::list_open_with_apps(path)
+            } else {
+                Vec::new()
+            },
+            finder: finder.inspect(path, &meta),
             is_dir: meta.is_dir() && !folio_platform::is_redirect(&meta),
         };
         return Ok(result);
@@ -721,6 +737,7 @@ impl Browser {
         let Some(id) = self.selected_id() else { return };
         let path: PathBuf = self.path().join(self.directory.entry(id).name());
         let properties = self.media.properties && !self.media.quick_look;
+        let finder = FinderServices::from_cx(cx);
         let cancelled = Arc::new(AtomicBool::new(false));
         self.media.preview_cancel = Some(cancelled.clone());
         self.media.preview_task = Some(cx.spawn(async move |this, cx| {
@@ -733,12 +750,14 @@ impl Browser {
             let flag = cancelled.clone();
             let preview = cx
                 .background_spawn(async move {
-                    inspect_cancellable(&path, properties, &flag).unwrap_or_else(|error| Preview {
-                        title: "Preview unavailable".into(),
-                        text: error.to_string(),
-                        image: None,
-                        body: PreviewBody::Plain,
-                        path: Some(path),
+                    inspect_cancellable(&path, properties, &flag, &finder).unwrap_or_else(|error| {
+                        Preview {
+                            title: "Preview unavailable".into(),
+                            text: error.to_string(),
+                            image: None,
+                            body: PreviewBody::Plain,
+                            path: Some(path),
+                        }
                     })
                 })
                 .await;
@@ -758,6 +777,14 @@ impl Browser {
         large: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Built first because it needs `cx` for its handlers, which `theme`
+        // keeps borrowed below.
+        let mut finder_section = match &preview.body {
+            PreviewBody::Properties { path, finder, .. } => {
+                self.render_finder_details(path, finder, cx)
+            }
+            _ => None,
+        };
         let theme = cx.theme();
         let mut content = v_flex().gap_3().w_full();
         if let Some(image) = &preview.image {
@@ -942,7 +969,9 @@ impl Browser {
                 path,
                 attrs,
                 extended,
+                open_with_apps,
                 is_dir,
+                ..
             } => {
                 content = content.child(div().text_sm().child(preview.text.clone()));
                 if *is_dir {
@@ -969,6 +998,9 @@ impl Browser {
                                     })),
                             ),
                     );
+                }
+                if let Some(section) = finder_section.take() {
+                    content = content.child(section);
                 }
                 if let Some(attrs) = attrs {
                     let ro_path = path.clone();
@@ -1044,7 +1076,7 @@ impl Browser {
                     }
                     content = content.child(meta_box);
                 }
-                if !self.phase2.open_with_apps.is_empty() {
+                if !open_with_apps.is_empty() {
                     let mut open_box = v_flex()
                         .gap_1()
                         .pt_2()
@@ -1056,7 +1088,7 @@ impl Browser {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Open with"),
                         );
-                    for (idx, app) in self.phase2.open_with_apps.iter().take(6).enumerate() {
+                    for (idx, app) in open_with_apps.iter().take(6).enumerate() {
                         let app_path = app.path.clone();
                         open_box = open_box.child(
                             Button::new(("open-with-app", idx))

@@ -366,7 +366,7 @@ impl Browser {
         };
         if hit.flags & flags::FOLDER != 0 && hit.flags & flags::LINK == 0 {
             self.close_search(window, cx);
-            self.visit(hit.path, window, cx);
+            self.open_folder(hit.path, window, cx);
         } else {
             AppState::record_recent(hit.path.clone(), false, cx);
             if hit.flags & flags::ONLINE_ONLY != 0 {

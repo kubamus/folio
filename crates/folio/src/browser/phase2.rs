@@ -106,7 +106,6 @@ pub(super) struct Phase2State {
     pub command_palette: Option<CommandPaletteModal>,
     pub settings_open: bool,
     pub transfers_open: bool,
-    pub open_with_apps: Vec<folio_platform::OpenWithApp>,
     pub columns_state: ColumnViewState,
     pub size_job: Option<FolderSizeJob>,
     pub shortcut_draft_action: Option<String>,
@@ -763,19 +762,6 @@ impl Browser {
         .detach();
     }
 
-    pub(super) fn load_open_with_apps(&mut self, cx: &mut Context<Self>) {
-        let path = self.path().to_owned();
-        let work = cx.background_spawn(async move { folio_platform::list_open_with_apps(&path) });
-        cx.spawn(async move |this, cx| {
-            let apps = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.phase2.open_with_apps = apps;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     // --- Column view data loader ---
 
     pub(super) fn refresh_column_view(&mut self, cx: &mut Context<Self>) {
@@ -798,6 +784,12 @@ impl Browser {
                     .filter_map(|e| {
                         let name = e.file_name().to_string_lossy().into_owned();
                         if !show_hidden && name.starts_with('.') {
+                            return None;
+                        }
+                        #[cfg(target_os = "macos")]
+                        if !show_hidden
+                            && folio_platform::is_hidden_item(&e.path(), &e.metadata().ok()?)
+                        {
                             return None;
                         }
                         let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
@@ -866,7 +858,7 @@ impl Browser {
         cx.notify();
     }
 
-    fn palette_commands(&self, query: &str) -> Vec<(&'static str, &'static str)> {
+    fn palette_commands(&self, query: &str, cx: &App) -> Vec<(&'static str, &'static str)> {
         let all = [
             ("list_view", "View: Switch to List view"),
             ("details_view", "View: Switch to Details view"),
@@ -889,7 +881,14 @@ impl Browser {
                 "Link: Create alias / shortcut for selection",
             ),
             ("folder_size", "Info: Calculate folder size"),
-            ("reveal_system", "System: Reveal in Finder / Explorer"),
+            (
+                "reveal_system",
+                if cfg!(windows) {
+                    "System: Reveal in Explorer"
+                } else {
+                    "System: Reveal in Finder"
+                },
+            ),
             ("toggle_transfers", "Transfers: Toggle Transfer Queue"),
             ("toggle_compact", "Appearance: Toggle Compact display mode"),
             ("settings", "Preferences: Open Settings…"),
@@ -906,6 +905,7 @@ impl Browser {
         ];
         let q = query.trim().to_ascii_lowercase();
         all.into_iter()
+            .chain(Self::native_palette_entries(cx))
             .filter(|(_, label)| q.is_empty() || label.to_ascii_lowercase().contains(&q))
             .collect()
     }
@@ -947,7 +947,9 @@ impl Browser {
             "cloud_download" => self.download_selected(cx),
             "cloud_keep" => self.set_cloud_retention(true, cx),
             "cloud_free" => self.set_cloud_retention(false, cx),
-            _ => {}
+            native => {
+                self.execute_native_palette_command(native, cx);
+            }
         }
         cx.notify();
     }
@@ -959,7 +961,7 @@ impl Browser {
             .as_ref()
             .map(|p| p.query.clone())
             .unwrap_or_default();
-        if let Some((id, _)) = self.palette_commands(&query).first().copied() {
+        if let Some((id, _)) = self.palette_commands(&query, cx).first().copied() {
             self.execute_palette_command(id, window, cx);
         }
     }
@@ -1153,7 +1155,7 @@ impl Browser {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if is_dir {
-                            this.visit(dest.clone(), window, cx);
+                            this.open_folder(dest.clone(), window, cx);
                         }
                     })),
             );
@@ -1196,7 +1198,7 @@ impl Browser {
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if is_dir {
-                                this.visit(dest.clone(), window, cx);
+                                this.open_folder(dest.clone(), window, cx);
                             } else {
                                 this.open_default_app(dest.clone(), cx);
                             }
@@ -1378,6 +1380,9 @@ impl Browser {
         Some(
             h_flex()
                 .id("state-notices")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(notices.join(" "))
                 .w_full()
                 .px_3()
                 .py_1p5()
@@ -1849,7 +1854,7 @@ impl Browser {
     fn command_palette_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.phase2.command_palette.as_ref()?;
         let theme = cx.theme();
-        let commands = self.palette_commands(&palette.query);
+        let commands = self.palette_commands(&palette.query, cx);
         let mut list = v_flex().id("palette-items").gap_0p5().max_h(rems(20.));
         for (id, label) in commands {
             list = list.child(
@@ -1921,6 +1926,38 @@ impl Browser {
             // Leave room for the overlay scrollbar beside row actions.
             .pr_4()
             .gap_3()
+            .when_some(crate::updates::staged_update(), |panel, update| {
+                panel.child(
+                    Button::new("install-update")
+                        .outline()
+                        .label(format!("Open installer for Folio {}", update.version()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.phase2.settings_open = false;
+                            this.notice = Some("Verifying the update...".into());
+                            cx.notify();
+                            let work = cx.background_spawn(async {
+                                crate::updates::install_staged_update()
+                            });
+                            cx.spawn(async move |this, cx| {
+                                let result = work.await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.notice = Some(match result {
+                                        Ok(()) => {
+                                            "Follow the system prompts to finish installing Folio."
+                                                .into()
+                                        }
+                                        Err(error) => error.to_string(),
+                                    });
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                )
+            })
+            .when_some(crate::updates::last_error(), |panel, message| {
+                panel.child(div().text_sm().child(message))
+            })
             .child(self.general_settings_section(&settings, cx))
             .child(self.search_settings_section(cx))
             .child(self.toolbar_settings_section(&settings, cx))

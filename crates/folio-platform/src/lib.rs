@@ -1,6 +1,7 @@
 //! OS-specific file manager services. Call these on worker threads.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod accessibility;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -10,6 +11,8 @@ pub use windows::*;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+
+pub use accessibility::{ContrastColors, HighContrast, high_contrast};
 
 use std::{
     fs, io,
@@ -99,6 +102,9 @@ pub fn read_attributes(path: &Path) -> io::Result<FileAttributes> {
     #[cfg(unix)]
     let (hidden, unix_mode, windows_attributes) = {
         use std::os::unix::fs::PermissionsExt;
+        #[cfg(target_os = "macos")]
+        let hidden = is_hidden_item(path, &meta);
+        #[cfg(not(target_os = "macos"))]
         let hidden = path
             .file_name()
             .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
@@ -299,6 +305,153 @@ pub struct NativeQuery {
 }
 
 // ---------------------------------------------------------------------------
+// Native shell actions
+// ---------------------------------------------------------------------------
+
+/// A command that the operating system's own shell performs for Folio, such as
+/// showing Explorer's context menu or opening Finder's Trash.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeAction {
+    /// The system context menu for an item, including commands added by other
+    /// applications. Blocks until the menu is dismissed.
+    ContextMenu,
+    /// The system properties or Get Info window for an item.
+    Properties,
+    /// The system share dialog for a file.
+    Share,
+    /// A terminal opened in a folder (or in the folder that holds a file).
+    Terminal,
+    /// The system dialog that chooses an application for a file.
+    OpenWith,
+    /// The system quick preview of a file.
+    Preview,
+    /// The user's home place in the system file manager.
+    Home,
+    /// The network places in the system file manager.
+    Network,
+    /// The system Recycle Bin or Trash.
+    Trash,
+    /// This PC or Computer: drives, removable and portable devices.
+    Devices,
+    /// Recently used files. Only macOS has a system place for this.
+    Recents,
+}
+
+impl NativeAction {
+    /// Words for a menu item or a notice.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ContextMenu => "System context menu",
+            Self::Properties => {
+                if cfg!(target_os = "macos") {
+                    "Get Info"
+                } else {
+                    "Properties"
+                }
+            }
+            Self::Share => "Share",
+            Self::Terminal => "Open in Terminal",
+            Self::OpenWith => "Choose application",
+            Self::Preview => "Quick Look",
+            Self::Home => "Home",
+            Self::Network => "Network",
+            Self::Trash => {
+                if cfg!(target_os = "macos") {
+                    "Trash"
+                } else {
+                    "Recycle Bin"
+                }
+            }
+            Self::Devices => {
+                if cfg!(target_os = "macos") {
+                    "Computer"
+                } else {
+                    "This PC"
+                }
+            }
+            Self::Recents => "Recents",
+        }
+    }
+
+    /// Whether the action works on one item. System places ignore the path.
+    pub fn needs_path(self) -> bool {
+        matches!(
+            self,
+            Self::ContextMenu
+                | Self::Properties
+                | Self::Share
+                | Self::Terminal
+                | Self::OpenWith
+                | Self::Preview
+        )
+    }
+}
+
+/// Whether this operating system offers `action`. Hide an action when this is
+/// false instead of showing a command that can only fail.
+///
+/// This must stay a static, nonblocking capability table: it may be called
+/// while the interface renders, so it never probes installed components,
+/// touches the file system or waits on the system. Both platforms answer from
+/// the operating system and action alone.
+pub fn native_action_available(action: NativeAction) -> bool {
+    platform_action_available(action)
+}
+
+/// Perform a system shell action. `path` names the item for actions that need
+/// one and is ignored by system places. Call on a worker thread: context
+/// menus and dialogs return only when the user is done with them.
+pub fn native_action(action: NativeAction, path: &Path) -> io::Result<()> {
+    if !platform_action_available(action) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{} is not available on this system", action.label()),
+        ));
+    }
+    if !action.needs_path() {
+        return platform_place(action);
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    match action {
+        NativeAction::Terminal => platform_terminal(terminal_folder(path)?),
+        NativeAction::Preview if is_placeholder(path, &metadata) => Err(io::Error::other(
+            "This item is stored online only. Folio does not download files to preview them.",
+        )),
+        NativeAction::OpenWith if metadata.is_dir() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Folders do not have an application choice",
+        )),
+        _ => platform_item_action(action, path),
+    }
+}
+
+/// The folder a terminal should start in for `path`: the folder itself, or the
+/// folder that holds a file.
+fn terminal_folder(path: &Path) -> io::Result<&Path> {
+    if fs::metadata(path).is_ok_and(|target| target.is_dir()) {
+        return Ok(path);
+    }
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "This item has no folder"))
+}
+
+/// Start a program that keeps running after this call, such as a terminal or a
+/// Quick Look window, and reap it in the background so it never lingers as a
+/// zombie process.
+pub(crate) fn spawn_detached(mut command: std::process::Command) -> io::Result<()> {
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Network locations
 // ---------------------------------------------------------------------------
 
@@ -441,6 +594,69 @@ mod tests {
         }
         #[cfg(not(windows))]
         let _ = shortcut;
+    }
+
+    #[test]
+    fn terminals_start_in_the_folder_of_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("notes.txt");
+        fs::write(&file, b"text").unwrap();
+        assert_eq!(terminal_folder(folder.path()).unwrap(), folder.path());
+        assert_eq!(terminal_folder(&file).unwrap(), folder.path());
+    }
+
+    #[test]
+    fn actions_on_missing_items_fail_before_reaching_the_system() {
+        let folder = tempfile::tempdir().unwrap();
+        let missing = folder.path().join("missing.txt");
+        for action in [
+            NativeAction::ContextMenu,
+            NativeAction::Properties,
+            NativeAction::Share,
+            NativeAction::Terminal,
+            NativeAction::OpenWith,
+        ] {
+            let error = native_action(action, &missing).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn only_item_actions_need_a_path() {
+        assert!(NativeAction::ContextMenu.needs_path());
+        assert!(NativeAction::Terminal.needs_path());
+        for place in [
+            NativeAction::Home,
+            NativeAction::Network,
+            NativeAction::Trash,
+            NativeAction::Devices,
+            NativeAction::Recents,
+        ] {
+            assert!(!place.needs_path(), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn unavailable_actions_are_refused_without_side_effects() {
+        let folder = tempfile::tempdir().unwrap();
+        for action in [NativeAction::Recents, NativeAction::Preview] {
+            if !native_action_available(action) {
+                let error = native_action(action, folder.path()).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            }
+        }
+        #[cfg(windows)]
+        assert!(!native_action_available(NativeAction::Recents));
+    }
+
+    #[test]
+    fn folders_have_no_application_choice() {
+        let folder = tempfile::tempdir().unwrap();
+        // Skipped where the action itself is unavailable.
+        if native_action_available(NativeAction::OpenWith) {
+            let error = native_action(NativeAction::OpenWith, folder.path()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
     }
 
     #[test]

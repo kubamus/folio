@@ -1,8 +1,10 @@
 mod cloud;
 mod commands;
 mod controls;
+mod finder;
 mod locations;
 mod media;
+mod native;
 mod network;
 mod phase2;
 #[cfg(feature = "native-benchmark")]
@@ -63,6 +65,7 @@ pub(crate) struct Browser {
     filter: Entity<InputState>,
     show_hidden: bool,
     focus: FocusHandle,
+    sidebar_start: FocusHandle,
     scroll: UniformListScrollHandle,
     directory: Arc<Directory>,
     rows: Arc<Vec<usize>>,
@@ -71,6 +74,7 @@ pub(crate) struct Browser {
     options: projection::ViewOptions,
     places: locations::Places,
     media: media::Media,
+    finder: finder::FinderState,
     commands: commands::Commands,
     archive_view: Option<phase2::ArchiveView>,
     network: network::LocationHealth,
@@ -169,7 +173,6 @@ impl Browser {
         let mut browser = Self::without_listing(home, History::new(path), window, cx);
         browser.load(window, cx);
         browser.load_places(cx);
-        browser.load_open_with_apps(cx);
         browser
     }
 
@@ -182,9 +185,11 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Self {
         AppState::ensure(cx);
+        Self::probe_native_actions(cx);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this folder"));
         let (search_inputs, search_subscriptions) = search::SettingsInputs::new(window, cx);
+        let (finder, finder_subscription) = finder::FinderState::new(window, cx);
         let mut subscriptions = vec![
             cx.on_release(|this, cx| {
                 this.media.release(cx);
@@ -233,6 +238,7 @@ impl Browser {
             ),
         ];
         subscriptions.extend(search_subscriptions);
+        subscriptions.push(finder_subscription);
         Self {
             #[cfg(feature = "native-benchmark")]
             probe: probe::Probe::from_environment(),
@@ -242,6 +248,7 @@ impl Browser {
             filter,
             show_hidden: false,
             focus: cx.focus_handle().tab_stop(true),
+            sidebar_start: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::default(),
             directory: Arc::default(),
             rows: Arc::default(),
@@ -250,6 +257,7 @@ impl Browser {
             options: FolderPreferences::default().into(),
             places: Default::default(),
             media: Default::default(),
+            finder,
             commands: Default::default(),
             archive_view: None,
             network: Default::default(),
@@ -359,9 +367,10 @@ impl Browser {
         // restored location was asking, and makes its answer obsolete. A tab
         // restored without its sidebar places gets them now.
         self.location_check = None;
+        // Likewise for a pending question about whether a folder is a package.
+        self.finder.cancel_folder_activation();
         if std::mem::take(&mut self.location_unverified) {
             self.load_places(cx);
-            self.load_open_with_apps(cx);
         }
         self.commands.dismiss_editor();
         self.archive_view = None;
@@ -585,6 +594,7 @@ impl Browser {
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finder.cancel_folder_activation();
         if let Some(archive) = &self.archive_view {
             if let Some(pos) = self.cursor
                 && let Some(entry) = archive.visible.get(pos).cloned()
@@ -598,7 +608,7 @@ impl Browser {
         let entry = self.directory.entry(id);
         let path = self.history.path().join(entry.name());
         match entry.kind() {
-            EntryKind::Folder => self.visit(path, window, cx),
+            EntryKind::Folder => self.open_folder(path, window, cx),
             EntryKind::File if folio_core::archive::is_supported_archive(&path) => {
                 self.open_archive(path, None, cx);
             }

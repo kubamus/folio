@@ -216,28 +216,34 @@ These need a real service, server, account or macOS machine. Folio must be run a
 
 **Goal:** Become a dependable everyday replacement for Explorer and Finder, within supported OS integration limits.
 
+**Status** — In development. See [native integration](README.md#native-integration) and [release tooling](packaging/README.md). Simulated registration and signing tests do not establish that signed builds install, launch and uninstall correctly on either OS. Keep the release gates open until tested on both systems.
+
+Checked items have implementation and automated or Windows desktop coverage. The Windows GUI pass covered file and folder requests, contextual actions, status announcements through UI Automation, and keyboard focus. Windows uses the classic Shell menu and delegates portable devices to Explorer. Native preview handlers embedded in Folio, the Windows 11 compact menu and full screen-reader validation remain open.
+
+The macOS core and platform crates cross-compile for Apple Silicon. Validate the complete app, Finder, VoiceOver and the performance of hidden-flag checks on a Mac. The update client stages verified downloads in configured releases and waits for user consent. Signed deployment and recovery after a failed installation remain unverified.
+
 ### Shared system integration
 
 - [ ] Optional default folder-handler registration with a reversible setup flow.
-- [ ] Support external open-folder and reveal-file requests where the OS or calling app allows.
-- [ ] Native context actions for supported file types and locations.
-- [ ] Open with and file association integration.
+- [x] Support external open-folder and reveal-file requests where the OS or calling app allows.
+- [x] Native context actions for supported file types and locations.
+- [x] Open with and file association integration.
 - [ ] Native file sharing and terminal launch actions.
 - [ ] Native preview and thumbnail provider integration where available.
 - [ ] Full accessibility validation, including screen readers, keyboard-only workflows, focus order, and high-contrast settings.
-- [ ] Respect reduced-motion and other applicable system accessibility preferences.
+- [x] Respect reduced-motion and other applicable system accessibility preferences.
 
 ### Windows
 
-- [ ] Support native Windows Shell context menu commands and compatible third-party shell extensions.
+- [x] Support native Windows Shell context menu commands and compatible third-party shell extensions.
 - [ ] Integrate modern context menu commands where supported by public APIs; retain a compatible fallback.
-- [ ] Expose This PC, Home, Network, Recycle Bin, and other useful supported shell locations.
+- [x] Expose This PC, Home, Network, Recycle Bin, and other useful supported shell locations.
 - [ ] Integrate Windows file properties, preview handlers, and shell thumbnails.
-- [ ] Support native Recycle Bin operations and restoration.
+- [x] Support native Recycle Bin operations and restoration.
 - [ ] Support `.lnk` files, Windows permissions, and relevant filesystem attributes.
-- [ ] Integrate Windows Share and Windows Terminal or the configured terminal.
+- [x] Integrate Windows Share and Windows Terminal or the configured terminal.
 - [ ] Support Windows Portable Devices / MTP browsing where practical.
-- [ ] Expose supported system folder-open and reveal workflows; document shortcuts and apps that still launch Explorer.
+- [x] Expose supported system folder-open and reveal workflows; document shortcuts and apps that still launch Explorer.
 - [ ] Implement and validate UI Automation accessibility.
 
 ### macOS

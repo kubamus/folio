@@ -9,14 +9,18 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
     "Win32_NetworkManagement_WNet", "Win32_NetworkManagement_NetManagement",
-    "Win32_Storage_CloudFilters",
+    "Win32_Storage_CloudFilters", "Win32_UI_Accessibility",
 ] }
 windows = { version = "0.62", features = [
     "Data_Pdf","Storage_Streams","Foundation","Win32_System_WinRT",
     "Win32_System_Com","Win32_System_Ole","Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell","Win32_UI_Shell_Common",
-    "Storage_Provider","Foundation_Collections",
+    "Storage_Provider","Foundation_Collections","ApplicationModel_DataTransfer",
+    "Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_LibraryLoader",
+    "Win32_System_Registry","Win32_System_Threading",
 ] }
+image = { workspace = true }
+windows-collections = "0.3"
 trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded"] }
 clipboard-win = { version = "5.5", features = ["std"] }
 
@@ -24,11 +28,15 @@ clipboard-win = { version = "5.5", features = ["std"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = [
     "NSFileManager", "NSURL", "NSString", "NSError", "NSArray", "NSDictionary", "NSValue",
+    "NSGeometry", "NSObject",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSImage",
     "NSColor", "NSColorSpace", "objc2-core-foundation",
+    "NSMenu", "NSMenuItem", "NSSharingService", "NSEvent", "NSResponder", "NSView",
+    "NSAccessibility",
 ] }
+dispatch2 = "0.3"
 image = { workspace = true, features = ["tiff"] }
 tempfile.workspace = true
 libc = "0.2"

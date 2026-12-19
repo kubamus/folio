@@ -12,6 +12,29 @@ cargo run --locked --release -p folio -- .
 
 Omit `-- .` to open your home folder. Supply one or more folder paths to open separate windows. A file argument opens its containing folder and selects the file. Double-click or press Enter to open an item. Opening a file or link can launch another application. Use **More file actions → Open with system** to open a folder in the OS file browser.
 
+## Native integration
+
+Use `folio --open PATH` to browse a folder. Use `folio --reveal PATH` to select a file **or folder** in its parent. Use `folio -- PATH` for names beginning with a dash.
+
+Right-click a local item to see the actions available on your system. Choose **Open in Terminal** to work in a folder. The operating system handles actions such as sharing and changing file properties. Changes made outside Folio are outside its undo history.
+
+| Workflow | Windows | macOS |
+|---|---|---|
+| Folder and file requests | Optional Explorer verbs for opening folders and revealing files | Folder requests through Launch Services in the packaged app |
+| Item information | Properties | Get Info |
+| Devices and deleted items | This PC and Recycle Bin in Explorer | Computer and Trash in Finder |
+| System limits | Win+E, shell namespaces and apps that call Explorer directly can still open Explorer | Finder remains responsible for the desktop and apps that call Finder directly |
+
+Folder handling is opt-in. See [installation and reversal instructions](packaging/README.md) before changing defaults. These are development builds. Real installation, assistive technology and device workflows still need [platform testing](ROADMAP.md#phase-4--native-platform-parity-10).
+
+On Windows, **More system options** opens the classic Shell menu. Some Windows 11 commands are available only in Explorer. Share accepts one file at a time. Folio uses its own preview pane and can request Shell thumbnails for videos and Office documents. Portable devices open through This PC.
+
+On macOS, Finder may ask for Automation permission when you request Get Info or a system location. Network and Recents also require Accessibility permission for Finder shortcuts. Use the system menu for Open With. Sharing destinations depend on installed services.
+
+On macOS, opening a package launches its application. To browse inside, choose **Properties → Show package contents**. Properties also lets you add and remove Finder tags. Color shortcuts use English names. Editing an item's tags doesn't change Finder's sidebar or legacy color labels. Avoid editing the same tags in Finder and Folio simultaneously.
+
+Release builds with [update configuration](packaging/updates/README.md) check for signed updates in the background. When a download is ready, use **Settings → Open installer** to verify it again and start the system installer. Development builds skip these checks. Folio cannot automatically restore a previous version after an unsuccessful installation.
+
 ## Navigation and selection
 
 Each tab keeps its own location, history, and view. Click a breadcrumb to navigate or the pencil beside the path to enter a folder. Tab accepts the suggested folder. Pin frequently used locations in the sidebar. Drives show available space. Eject is available when the OS identifies a supported removable drive. Wait for the operating system to confirm ejection before unplugging a device.
@@ -21,6 +44,8 @@ Each tab keeps its own location, history, and view. Click a breadcrumb to naviga
 | Back / forward | Alt+Left / Right | Cmd+[ / ] |
 | Parent folder | Alt+Up | Cmd+Up |
 | Home folder | Alt+Home | Cmd+Shift+H |
+| Focus first sidebar place / return to list | Shift+F6 | Shift+F6 |
+| File context menu | Shift+F10 | Shift+F10 |
 | Edit location | Ctrl+L | Cmd+Shift+G |
 | Filter current folder | Ctrl+F | Cmd+F |
 | Include or stop searching subfolders | Ctrl+Shift+F | Cmd+Shift+F |
@@ -45,7 +70,7 @@ Use the arrows, Home, End, or type the beginning of a name in the list. Shift ex
 
 ## Views, search and previews
 
-**View** controls name, type, size and date ordering, grouping by type, extensions, size and date columns, icon size, and system/light/dark theme selection. Dates are UTC. Folder sizes are not recursively calculated. Hidden items use the hidden attribute on Windows and leading dots on macOS. Native type icons fall back to bundled icons. Grid thumbnails load on demand for supported images up to 8 MiB.
+**View** controls name, type, size and date ordering, grouping by type, extensions, size and date columns, icon size, and system/light/dark theme selection. Dates are UTC. Folder sizes are not recursively calculated. Hidden items use the hidden attribute on Windows and either a leading dot or the Finder hidden flag on macOS. Native type icons fall back to bundled icons. Grid thumbnails load on demand for supported images up to 8 MiB.
 
 Type a case-insensitive substring in the filter. Select **Subfolders** for a cancellable recursive search. Combine words with any of these filters.
 

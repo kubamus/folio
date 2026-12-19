@@ -18,6 +18,13 @@ url = "2"
 notify = "9"
 sysinfo = { version = "0.31", default-features = false, features = ["disk"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
+# Authenticated updates (src/updates.rs). `ring` verifies Ed25519 signatures and
+# SHA-256; `ureq` fetches over HTTPS using the same `ring` through `rustls`.
+base64 = "0.22"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 image.workspace = true
 gpui-kit.workspace = true
 

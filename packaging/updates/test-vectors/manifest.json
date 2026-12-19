@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "version": "2.0.0",
+  "published": "2027-01-01T00:00:00Z",
+  "expires": "2028-01-01T00:00:00Z",
+  "artifacts": [
+    {
+      "platform": "windows-x86_64",
+      "url": "https://updates.example.invalid/Folio-2.0.0-windows-x86_64.zip",
+      "sha256": "77474e7e57e1db8fa43f883b8258c0d1bc439986b81102938710d839f453de8c",
+      "size": 27
+    },
+    {
+      "platform": "macos-universal",
+      "url": "https://updates.example.invalid/Folio-2.0.0-macos-universal.dmg",
+      "sha256": "77474e7e57e1db8fa43f883b8258c0d1bc439986b81102938710d839f453de8c",
+      "size": 27
+    }
+  ]
+}
