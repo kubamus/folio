@@ -14,6 +14,7 @@ use std::{
 
 mod cloud;
 mod context_menu;
+mod folder_reader;
 mod inspect;
 mod inspect_text;
 mod native_search;
@@ -23,23 +24,26 @@ mod shell_actions;
 mod tag_plist;
 mod tags;
 mod tool;
+mod volumes;
 mod xattr;
 pub(crate) use cloud::classify_cloud_code;
 pub use cloud::{
     cloud_free_space, cloud_keep_on_device, cloud_start_download, cloud_state, sync_roots,
 };
+pub use folder_reader::{FolderItem, FolderItemKind, FolderReader};
 pub use inspect::{ExtendedAttribute, access_control_list, extended_attributes, quarantine_info};
 pub use inspect_text::{AclAction, AclEntry, AclPrincipal, QuarantineInfo};
 pub use native_search::{native_coverage, native_search};
 pub(crate) use network::classify_network_code;
 pub use network::{
-    connect_share, disconnect_share, discover_servers, is_network_path, list_shares,
+    connect_share, contact_server, disconnect_share, discover_servers, is_network_path, list_shares,
 };
 pub use packages::{PackageInfo, PackageKind, is_hidden_item, launch_application, package_info};
 pub(crate) use shell_actions::{
     platform_action_available, platform_item_action, platform_place, platform_terminal,
 };
 pub use tags::{FinderTag, TagColor, finder_tags, set_finder_tags};
+pub use volumes::volume_name;
 
 /// `chflags` finishes at once. This only ends a stuck program.
 const FLAGS_TIMEOUT: Duration = Duration::from_secs(30);

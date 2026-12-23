@@ -269,3 +269,30 @@ Raw JSON outputs: [windows-search-index.json](benchmarks/audit/windows-search-in
 | Content search, completion (`search.content_complete_ns`) | 516.83 | 530.75 |
 
 The content workload scans the tree and reads supported files on demand. The first matching file appears before all files have been checked. The table uses a repeat run after the workspace builds finished. During concurrent builds, median completion took 964 ms for content search and 76 ms for indexing. These small samples describe this machine only.
+
+### macOS search and folder listing (Phase 3 and 4)
+
+Measured on 23 December 2026 on the Apple M4 from the baseline above, now with macOS 27.3 (26C62) and an uncommitted working tree. Other applications were running, so the numbers are descriptive. Same datasets and commands as the Windows run: 1 warm-up, n=7. Raw JSON outputs: [macos-search-index.json](benchmarks/audit/macos-search-index.json), [macos-search-content.json](benchmarks/audit/macos-search-content.json).
+
+| Metric | Median (ms) | Max (ms) |
+|---|---:|---:|
+| Build the index (`index_build`, scan of 20,000 entries) | 34.12 | 36.76 |
+| Reconcile an unchanged index (`reconcile_unchanged`) | 0.29 | 0.37 |
+| Name query for one file (`name`) | 0.45 | 0.61 |
+| Name query matching every file (`name_common`) | 8.52 | 10.21 |
+| Filter query (`filter`) | 2.86 | 3.10 |
+| Fuzzy query (`fuzzy`) | 4.06 | 4.99 |
+| Regular expression (`regex`) | 0.54 | 0.80 |
+| Folder not indexed, read directly (`live_scan`) | 35.68 | 39.43 |
+| Content search, first result | 113.37 | 118.83 |
+| Content search, completion | 113.38 | 118.84 |
+
+Reading Finder's hidden flag one item at a time had slowed the listing down. Reading it in bulk recovers most of that (`cargo perf run --suite smoke`, 10,000 entries, n=31, same day):
+
+| Metric | One lookup per item, median (ms) | Bulk read, median (ms) |
+|---|---:|---:|
+| First batch (256) | 0.431 | 0.219 |
+| Full sorted listing | 15.804 | 7.645 |
+| Filter | 0.415 | 0.403 |
+
+Repeated bulk runs varied between 5 and 8 ms for the full listing. The December baseline of 3.5 ms did not read the flag and ran on an earlier macOS version.

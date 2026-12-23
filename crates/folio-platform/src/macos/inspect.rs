@@ -285,6 +285,18 @@ mod tests {
             .map(|(_, value)| value.as_str())
     }
 
+    /// The names of the attributes of `path`, without the provenance mark that
+    /// macOS itself adds to files created by some applications. Whether a test
+    /// file gets one depends on the program that started the tests.
+    fn attribute_names(path: &Path) -> Vec<String> {
+        extended_attributes(path)
+            .unwrap()
+            .into_iter()
+            .map(|attribute| attribute.name)
+            .filter(|name| name != "com.apple.provenance")
+            .collect()
+    }
+
     #[test]
     fn owner_group_and_permissions_describe_the_item() {
         let dir = tempdir().unwrap();
@@ -303,7 +315,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let file = dir.path().join("note.txt");
         fs::write(&file, b"fixture").unwrap();
-        assert!(extended_attributes(&file).unwrap().is_empty());
+        assert!(attribute_names(&file).is_empty());
 
         let path = xattr::c_path(&file).unwrap();
         xattr::write_value(&path, c"user.folio.test", b"secret value").unwrap();
@@ -394,8 +406,8 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let path = xattr::c_path(&target).unwrap();
         xattr::write_value(&path, c"user.folio.test", b"x").unwrap();
-        assert!(extended_attributes(&link).unwrap().is_empty());
-        assert_eq!(extended_attributes(&target).unwrap().len(), 1);
+        assert!(attribute_names(&link).is_empty());
+        assert_eq!(attribute_names(&target), ["user.folio.test"]);
     }
 
     #[test]

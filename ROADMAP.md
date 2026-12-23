@@ -149,7 +149,7 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 
 **Goal:** Provide fast file discovery and reliable access to local, network, and cloud-backed files.
 
-**Status** — Implemented, with live validation outstanding. Checked items have core, platform and headless GPUI tests. Unchecked items depend on a live provider, server or OS service that automated tests cannot stand in for: Windows Search and Spotlight queries, network discovery and connecting through the OS credential prompt, OneDrive and iCloud states and actions, and running the macOS code at all (it is only compile-checked on Windows). Each is listed under [Phase 3 live validation](#phase-3-live-validation). The phase exit criteria stay unmet until they pass. See [Search and indexing](README.md#search-and-indexing), [Network locations](README.md#network-locations) and [Cloud storage](README.md#cloud-storage).
+**Status** — Implemented, with live validation outstanding. Checked items have core, platform and headless GPUI tests. Unchecked items depend on a live provider, server or OS service that automated tests cannot stand in for: Windows Search queries, network discovery and connecting through the OS credential prompt, and OneDrive and iCloud states and actions. Each is listed under [Phase 3 live validation](#phase-3-live-validation). The phase exit criteria stay unmet until they pass. See [Search and indexing](README.md#search-and-indexing), [Network locations](README.md#network-locations) and [Cloud storage](README.md#cloud-storage).
 
 ### Search and indexing
 
@@ -201,11 +201,11 @@ In Phases 1–5, use familiar platform conventions and straightforward layouts. 
 These need a real service, server, account or macOS machine. Folio must be run against test shares and test accounts, never a person's real data.
 
 - [ ] Windows Search: compare results with Explorer across indexed folders and verify automatic fallback in the app. A Windows 11 probe confirmed two multiword filename matches in the public Start Menu against the filesystem, including localized shell folder names. The isolated test folder correctly reported no native coverage.
-- [ ] Spotlight: confirm `mdfind` scoped queries, tag searches and `mdutil` status on macOS, including volumes with indexing disabled.
-- [ ] macOS: run the whole Phase 3 test suite and the search benchmark on a Mac. The macOS search, network and cloud code has only been compile-checked.
-- [ ] Network: browse, reconnect and disconnect a real SMB share on Windows and macOS, including a server that goes offline mid-listing.
+- [x] Spotlight: confirmed on macOS 27.3 with scoped name, content and tag queries, folders that Spotlight skips and a volume with indexing disabled. `mdutil` only reports whole volumes, so Folio looks up a few items of the folder instead. One known gap: Spotlight finds nothing for a word that ends in a literal `*`.
+- [x] macOS: the whole test suite, including the opt-in desktop tests, and the [search benchmark](BENCHMARK.md#macos-search-and-folder-listing-phase-3-and-4) ran on an Apple M4 with macOS 27.3.
+- [ ] Network: browse, reconnect and disconnect a real SMB share on Windows and macOS, including a server that goes offline mid-listing. On macOS, connecting, listing, writing, reusing a mount and disconnecting passed against a local Samba server, and a stopped server is reported at once. Disconnecting from a stopped server gives up with an error after a minute. Losing the server during a listing, and Windows, remain.
 - [ ] Network: connect through the Windows credential prompt and the macOS Keychain flow, and confirm Folio never sees or stores the password.
-- [ ] Network: device and share discovery on a real network (Windows network neighbourhood, macOS Bonjour).
+- [ ] Network: device and share discovery on a real network (Windows network neighbourhood, macOS Bonjour). `dns-sd` browsing and resolving were confirmed only with a service advertised on the same Mac.
 - [ ] Cloud: OneDrive on Windows and iCloud Drive on macOS show online-only, local, pinned, syncing and error states, and download, keep-offline and free-space act on a test account without hydrating anything else.
 - [ ] Cloud: a folder scan, thumbnails, previews and indexing of a large online-only folder download nothing.
 
@@ -220,7 +220,7 @@ These need a real service, server, account or macOS machine. Folio must be run a
 
 Checked items have implementation and automated or Windows desktop coverage. The Windows GUI pass covered file and folder requests, contextual actions, status announcements through UI Automation, and keyboard focus. Windows uses the classic Shell menu and delegates portable devices to Explorer. Native preview handlers embedded in Folio, the Windows 11 compact menu and full screen-reader validation remain open.
 
-The macOS core and platform crates cross-compile for Apple Silicon. Validate the complete app, Finder, VoiceOver and the performance of hidden-flag checks on a Mac. The update client stages verified downloads in configured releases and waits for user consent. Signed deployment and recovery after a failed installation remain unverified.
+On macOS 27.3 the unsigned universal package builds, launches and opens folders sent through Launch Services, and the desktop benchmark passes. The hidden flag is read in bulk with the names, because checking each item made listing 10,000 files about four times slower. Finder actions that need permission prompts and VoiceOver remain to be validated. The update client stages verified downloads in configured releases and waits for user consent. Signed deployment and recovery after a failed installation remain unverified.
 
 ### Shared system integration
 

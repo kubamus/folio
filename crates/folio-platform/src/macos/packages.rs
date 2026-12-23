@@ -23,7 +23,7 @@ use super::{
 };
 
 /// `UF_HIDDEN`, the flag that Finder sets on items it hides, such as `~/Library`.
-const UF_HIDDEN: u32 = 0x8000;
+pub(super) const UF_HIDDEN: u32 = 0x8000;
 
 /// What kind of bundle a folder is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,7 +39,8 @@ pub enum PackageKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PackageInfo {
     pub kind: PackageKind,
-    /// The name Finder shows, which is localized and omits `.app`.
+    /// The name Finder shows. It is localized, and includes `.app` only when
+    /// the user turned on "Show all filename extensions" in Finder.
     pub display_name: String,
     /// The system's description of the type, such as `Application`.
     pub type_description: Option<String>,
@@ -168,7 +169,12 @@ mod tests {
     fn the_system_calculator_is_an_application() {
         let info = package_info(Path::new("/System/Applications/Calculator.app")).unwrap();
         assert_eq!(info.kind, PackageKind::Application);
-        assert_eq!(info.display_name, "Calculator");
+        // Finder's "Show all filename extensions" setting decides about `.app`.
+        assert!(
+            ["Calculator", "Calculator.app"].contains(&info.display_name.as_str()),
+            "{}",
+            info.display_name
+        );
         assert!(info.type_description.is_some());
     }
 

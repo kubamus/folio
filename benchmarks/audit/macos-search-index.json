@@ -1,0 +1,144 @@
+{
+  "workload": {
+    "schema": 1,
+    "fixture_version": 1,
+    "scenario": "search.index",
+    "profile": "release",
+    "cache": "Fixture just created. OS cache state unknown",
+    "entries": 20000,
+    "warmups": 1,
+    "os": "macos",
+    "arch": "aarch64",
+    "machine": 5977446447063376704
+  },
+  "commit": "52e0adf272706aaf77fa68b9dbb5a7049fdc5916",
+  "dirty": true,
+  "first_batch_ns": [],
+  "complete_ns": [],
+  "filter_ns": [],
+  "samples": {
+    "search.filter_complete_ns": [
+      2855750,
+      2830583,
+      2942709,
+      2755958,
+      3050375,
+      2759625,
+      3101042
+    ],
+    "search.filter_first_ns": [
+      2792917,
+      2771333,
+      2855209,
+      2698208,
+      2983084,
+      2703166,
+      3028750
+    ],
+    "search.fuzzy_complete_ns": [
+      3725000,
+      3967875,
+      4988958,
+      4119917,
+      4057333,
+      4056125,
+      4032000
+    ],
+    "search.fuzzy_first_ns": [
+      3723500,
+      3966000,
+      4985791,
+      4118250,
+      4056500,
+      4055167,
+      4031292
+    ],
+    "search.index_build_ns": [
+      33350125,
+      34120708,
+      32511333,
+      33439291,
+      34875958,
+      36756709,
+      35381000
+    ],
+    "search.live_scan_complete_ns": [
+      33572208,
+      33416250,
+      34817333,
+      38088541,
+      39430292,
+      35681625,
+      38373917
+    ],
+    "search.name_common_complete_ns": [
+      8172666,
+      8022708,
+      8304083,
+      8524541,
+      9462375,
+      10205833,
+      9250459
+    ],
+    "search.name_common_first_ns": [
+      8115291,
+      7967125,
+      8226291,
+      8455125,
+      9394125,
+      10119167,
+      9184792
+    ],
+    "search.name_complete_ns": [
+      460125,
+      446167,
+      444459,
+      451041,
+      522500,
+      611291,
+      443375
+    ],
+    "search.name_first_ns": [
+      458958,
+      444834,
+      443459,
+      449875,
+      521166,
+      609916,
+      442333
+    ],
+    "search.reconcile_unchanged_ns": [
+      285959,
+      280125,
+      286292,
+      271625,
+      367125,
+      342458,
+      258041
+    ],
+    "search.regex_complete_ns": [
+      793083,
+      529375,
+      800875,
+      519625,
+      537500,
+      500125,
+      559083
+    ],
+    "search.regex_first_ns": [
+      787083,
+      525375,
+      794125,
+      515208,
+      532958,
+      496083,
+      554833
+    ]
+  },
+  "host": {
+    "cpu": "Apple M4",
+    "logical_processors": "10",
+    "os_version": "MacOS 27.3 ",
+    "ram_bytes": "25769803776"
+  }
+}

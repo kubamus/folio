@@ -2,7 +2,7 @@
 //! applies the caller's access rights to every result.
 
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
@@ -13,6 +13,9 @@ use crate::{NativeCoverage, NativeQuery};
 
 const COVERAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many items of a folder are looked up to see whether Spotlight covers it.
+/// More than one, because an item created moments ago may not be indexed yet.
+const PROBED_ITEMS: usize = 16;
 
 /// Escape text for a double-quoted Spotlight query string.
 fn quoted(text: &str) -> String {
@@ -36,7 +39,8 @@ pub(crate) fn query_expression(query: &NativeQuery) -> String {
             continue;
         }
         if query.content {
-            parts.push(format!("kMDItemTextContent == \"{text}\"cd"));
+            // Without the wildcards Spotlight only matches whole words.
+            parts.push(format!("kMDItemTextContent == \"*{text}*\"cd"));
         } else {
             parts.push(format!("kMDItemFSName == \"*{text}*\"cd"));
         }
@@ -45,31 +49,58 @@ pub(crate) fn query_expression(query: &NativeQuery) -> String {
         parts.push(format!("kMDItemUserTags == \"{}\"cd", quoted(tag)));
     }
     if parts.is_empty() {
-        "kMDItemFSName == \"*\"".into()
+        // Every item. A lone `*` wildcard matches nothing.
+        "kMDItemFSName != \"\"".into()
     } else {
         parts.join(" && ")
     }
 }
 
-/// Whether Spotlight indexes the volume that holds `location`.
+/// Whether Spotlight knows what `location` holds.
+///
+/// `mdutil -s` only answers for a whole volume, and an indexed volume still has
+/// folders that Spotlight skips, such as `/private/tmp` and hidden ones.
+/// Trusting it would hide everything in those folders. So this looks up a few
+/// items of the folder by their exact names instead, which stays fast however
+/// large the folder is. An empty folder counts as not indexed.
 pub fn native_coverage(location: &Path) -> NativeCoverage {
-    let mut command = Command::new("/usr/bin/mdutil");
-    command.arg("-s").arg(location);
+    let names = match visible_item_names(location) {
+        Ok(names) => names,
+        Err(error) => return NativeCoverage::Unavailable(format!("Spotlight: {error}")),
+    };
+    if names.is_empty() {
+        return NativeCoverage::NotIndexed;
+    }
+    let command = mdfind(location, &any_of_these_names(&names));
     match crate::run_helper(command, &AtomicBool::new(false), COVERAGE_TIMEOUT) {
-        Ok(output) => parse_mdutil_status(&String::from_utf8_lossy(&output)),
+        Ok(output) if output.is_empty() => NativeCoverage::NotIndexed,
+        Ok(_) => NativeCoverage::Indexed,
         Err(error) => NativeCoverage::Unavailable(format!("Spotlight: {error}")),
     }
 }
 
-pub(crate) fn parse_mdutil_status(output: &str) -> NativeCoverage {
-    let text = output.to_lowercase();
-    if text.contains("indexing enabled") {
-        NativeCoverage::Indexed
-    } else if text.contains("indexing disabled") || text.contains("no index") {
-        NativeCoverage::NotIndexed
-    } else {
-        NativeCoverage::Unavailable("Spotlight did not report a status".into())
-    }
+/// The names of up to [`PROBED_ITEMS`] items directly in `folder`, without the
+/// dot files that Spotlight never indexes.
+fn visible_item_names(folder: &Path) -> io::Result<Vec<String>> {
+    Ok(fs::read_dir(folder)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .take(PROBED_ITEMS)
+        .collect())
+}
+
+fn any_of_these_names(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("kMDItemFSName == \"{}\"", quoted(name)))
+        .collect::<Vec<_>>()
+        .join(" || ")
+}
+
+fn mdfind(root: &Path, expression: &str) -> Command {
+    let mut command = Command::new("/usr/bin/mdfind");
+    command.arg("-onlyin").arg(root).arg(expression);
+    command
 }
 
 /// Ask Spotlight for items below `root`.
@@ -78,11 +109,7 @@ pub fn native_search(
     query: &NativeQuery,
     cancelled: &AtomicBool,
 ) -> io::Result<Vec<PathBuf>> {
-    let mut command = Command::new("/usr/bin/mdfind");
-    command
-        .arg("-onlyin")
-        .arg(root)
-        .arg(query_expression(query));
+    let command = mdfind(root, &query_expression(query));
     let output = crate::run_helper(command, cancelled, SEARCH_TIMEOUT)?;
     Ok(String::from_utf8_lossy(&output)
         .lines()
@@ -119,19 +146,60 @@ mod tests {
         };
         assert_eq!(
             query_expression(&query),
-            "kMDItemTextContent == \"annual\"cd && kMDItemTextContent == \"plan b\"cd"
+            "kMDItemTextContent == \"*annual*\"cd && kMDItemTextContent == \"*plan b*\"cd"
         );
     }
 
     #[test]
-    fn mdutil_output_maps_to_coverage() {
+    fn a_query_without_words_asks_for_every_item() {
         assert_eq!(
-            parse_mdutil_status("/System/Volumes/Data:\n\tIndexing enabled."),
-            NativeCoverage::Indexed
+            query_expression(&NativeQuery::default()),
+            "kMDItemFSName != \"\""
         );
+    }
+
+    #[test]
+    fn coverage_looks_up_exact_names_and_skips_dot_files() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join(".hidden"), b"x").unwrap();
+        fs::write(folder.path().join("a \"b\"*.txt"), b"x").unwrap();
+        let names = visible_item_names(folder.path()).unwrap();
+        assert_eq!(names, ["a \"b\"*.txt"]);
         assert_eq!(
-            parse_mdutil_status("/Volumes/X:\n\tIndexing disabled."),
-            NativeCoverage::NotIndexed
+            any_of_these_names(&["one".into(), names[0].clone()]),
+            "kMDItemFSName == \"one\" || kMDItemFSName == \"a \\\"b\\\"\\*.txt\""
+        );
+    }
+
+    #[test]
+    fn folders_that_spotlight_skips_are_not_reported_as_indexed() {
+        // Spotlight never indexes hidden folders, whatever the volume says.
+        let parent = tempfile::tempdir().unwrap();
+        let hidden = parent.path().join(".hidden");
+        fs::create_dir(&hidden).unwrap();
+        assert_eq!(native_coverage(&hidden), NativeCoverage::NotIndexed);
+        fs::write(hidden.join("report.txt"), b"x").unwrap();
+        assert_eq!(native_coverage(&hidden), NativeCoverage::NotIndexed);
+        assert!(matches!(
+            native_coverage(&parent.path().join("missing")),
+            NativeCoverage::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    #[ignore = "Needs a Mac whose Spotlight index is turned on and complete"]
+    fn spotlight_finds_a_system_application() {
+        let applications = Path::new("/System/Applications");
+        assert_eq!(native_coverage(applications), NativeCoverage::Indexed);
+        let query = NativeQuery {
+            terms: vec!["CALCUL".into(), "app".into()],
+            limit: 10,
+            ..Default::default()
+        };
+        let found = native_search(applications, &query, &AtomicBool::new(false)).unwrap();
+        assert!(
+            found.contains(&applications.join("Calculator.app")),
+            "{found:?}"
         );
     }
 }

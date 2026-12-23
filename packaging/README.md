@@ -8,7 +8,7 @@ Scripts and instructions to build, sign, install, update and cleanly remove Foli
 |---|---|---|---|
 | Windows shell registration (reversible) | [FolioRegistration.ps1](windows/FolioRegistration.ps1), [register-folio.ps1](windows/register-folio.ps1) | Full register/unregister logic against an in-memory registry, in PowerShell 7 and 5.1 | Writes to the real registry; behaviour of the shell verbs on Windows 10 and 11 |
 | Windows build, signing, installer | [build-windows.ps1](windows/build-windows.ps1), [sign-windows.ps1](windows/sign-windows.ps1), [folio.iss](windows/folio.iss) | Command order, arguments and secret handling with fake `signtool`/`iscc`; static checks on `folio.iss` | A real signature; compiling `folio.iss` with Inno Setup; installing and uninstalling |
-| macOS bundle, signing, notarization | [package-macos.sh](macos/package-macos.sh), [Info.plist.template](macos/Info.plist.template), [entitlements.plist](macos/entitlements.plist) | Command order, arguments and failure handling with stub tools; plist parses | Everything that needs Apple tools: `cargo` + `lipo` universal build, `codesign`, `notarytool`, `stapler`, `spctl`, `hdiutil` |
+| macOS bundle, signing, notarization | [package-macos.sh](macos/package-macos.sh), [Info.plist.template](macos/Info.plist.template), [entitlements.plist](macos/entitlements.plist) | Command order, arguments and failure handling with stub tools; plist parses; a real `--unsigned` universal build and disk image on macOS 27.3 | Everything that needs a Developer ID: `codesign`, `notarytool`, `stapler`, `spctl` |
 | macOS registration (reversible) | [register-folio.sh](macos/register-folio.sh) | Logic and rollback against stub `defaults`, `duti`, `lsregister` | The real `lsregister`, `defaults` and `duti` output formats |
 | Authenticated updates | [updates/](updates/README.md) | Signing and verification with real Ed25519 keys; tamper, expiry, rollback and mismatch cases; a published conformance vector | Live update delivery, OS signature checks and installer handoff |
 
@@ -135,7 +135,7 @@ pwsh packaging/tests/run-tests.ps1      # every suite, each in its own process w
 |---|---|
 | `registration.tests.ps1`, `windows-packaging.tests.ps1` | Windows; run under PowerShell 7 and Windows PowerShell 5.1 |
 | `macos.tests.sh` | bash (Git for Windows' bash works; no macOS tools needed, they are stubbed) |
-| `test_folio_update.py` | Python 3 and OpenSSL 3 |
+| `test_folio_update.py` | Python 3 and OpenSSL 3 (with a newer default, set `FOLIO_OPENSSL`, for example to `/opt/homebrew/opt/openssl@3/bin/openssl`) |
 
 The runner kills a test's whole process tree after `-TimeoutSeconds` (default 300) and exits non-zero for failures (1) or skipped suites (2, unless `-AllowSkips`). The registration tests never write the registry; the only real-registry calls are read-only probes and a test that checks writes outside `HKCU\Software\Classes` are refused.
 

@@ -8,6 +8,7 @@
 
 use std::{
     io::{self, Read},
+    net::{TcpStream, ToSocketAddrs},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -27,6 +28,8 @@ const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(60);
 /// gets to say where it can be reached.
 const BROWSE_WINDOW: Duration = Duration::from_secs(3);
 const RESOLVE_WINDOW: Duration = Duration::from_secs(2);
+/// How long a server gets to accept a connection when checking that it is there.
+const SERVER_CONTACT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_DISCOVERED_SERVERS: usize = 16;
 /// How long to wait for the last output of a helper that has ended.
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(500);
@@ -230,6 +233,31 @@ impl ShareSource {
             _ => true,
         };
         schemes_agree && self.host == mounted.host && self.path == mounted.path
+    }
+}
+
+impl ShareSource {
+    /// `host:port` to connect to, or `None` when the host is a Bonjour service
+    /// such as `NAS._smb._tcp.local`, which is not a computer name.
+    fn server_address(&self) -> Option<String> {
+        if self.host.contains("._tcp.") {
+            return None;
+        }
+        // The colons inside an IPv6 address are followed by its `]`.
+        let has_port = self
+            .host
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        if has_port {
+            return Some(self.host.clone());
+        }
+        let port = match self.scheme.as_deref() {
+            None | Some("smb") => 445,
+            Some("http") => 80,
+            Some("https") => 443,
+            Some(_) => return None,
+        };
+        Some(format!("{}:{port}", self.host))
     }
 }
 
@@ -471,6 +499,40 @@ pub fn is_network_path(path: &Path) -> bool {
     network_volume(&info).is_some()
 }
 
+/// Check that the server behind `path` still accepts connections. `Ok` for a
+/// path that is not on a network volume.
+///
+/// Listing the folder is not enough: macOS keeps answering from its cache for
+/// a long time after a server has gone. Blocks up to [`SERVER_CONTACT_TIMEOUT`]
+/// per address plus the name lookup, so run it on a worker.
+pub fn contact_server(path: &Path) -> io::Result<()> {
+    let volumes = mounted_network_volumes()?;
+    let Some((source, _)) = volumes
+        .iter()
+        .filter(|(_, mount_point)| path.starts_with(mount_point))
+        .max_by_key(|(_, mount_point)| mount_point.components().count())
+    else {
+        return Ok(());
+    };
+    match ShareSource::parse(source).and_then(|share| share.server_address()) {
+        Some(address) => connect_briefly(&address),
+        None => Ok(()),
+    }
+}
+
+/// Open and close a connection to `address` (`host:port`), trying each of the
+/// host's addresses in turn.
+fn connect_briefly(address: &str) -> io::Result<()> {
+    let mut failure = io::Error::from_raw_os_error(libc::EHOSTUNREACH);
+    for address in address.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, SERVER_CONTACT_TIMEOUT) {
+            Ok(_) => return Ok(()),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
 // ---------------------------------------------------------------------------
 // Finding servers
 // ---------------------------------------------------------------------------
@@ -664,6 +726,36 @@ mod tests {
         assert!(web.is_mounted_as("https://cloud.example:8443/remote.php/dav/"));
         assert!(!web.is_mounted_as("http://cloud.example:8443/remote.php/dav"));
         assert!(!web.is_mounted_as("https://cloud.example/remote.php/dav"));
+    }
+
+    #[test]
+    fn the_server_of_a_mounted_volume_is_found_from_its_source() {
+        let address = |source: &str| ShareSource::parse(source).unwrap().server_address();
+        for (source, expected) in [
+            ("//ann@nas.local/Photos", Some("nas.local:445")),
+            ("//ann@127.0.0.1:4455/Photos", Some("127.0.0.1:4455")),
+            ("//ann@[fe80::1]/Photos", Some("[fe80::1]:445")),
+            ("//ann@[fe80::1]:4455/Photos", Some("[fe80::1]:4455")),
+            ("https://cloud.example/dav", Some("cloud.example:443")),
+            ("//ann@NAS._smb._tcp.local/Photos", None),
+        ] {
+            assert_eq!(address(source).as_deref(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_stopped_listening_is_noticed() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        connect_briefly(&address).unwrap();
+        drop(server);
+        let error = connect_briefly(&address).unwrap_err();
+        assert_eq!(
+            classify_network_code(error.raw_os_error().unwrap()),
+            Some(NetworkIssue::Unreachable)
+        );
+        // A local folder has no server to ask.
+        contact_server(Path::new("/usr")).unwrap();
     }
 
     #[test]

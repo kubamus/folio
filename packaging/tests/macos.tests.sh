@@ -92,6 +92,13 @@ if [ "$1" = "notarytool" ]; then
 fi
 exit 0
 STUB
+    # A shell skips a file that is not executable and would run the real system
+    # tool of the same name instead. Git Bash on Windows ignores the mode.
+    chmod +x "$STUBS"/*
+    # On macOS 27, the first process that runs a newly written script can get an
+    # input/output error when it next writes to a file beside it. Use that up here,
+    # so that it does not fail the first test.
+    bash -c 'system="$(uname)"; echo "$system"' > "$sandbox/first-run" 2>/dev/null || true
     # A fake installed app.
     app="$sandbox/Applications/Folio.app"
     mkdir -p "$app/Contents/MacOS"
@@ -216,7 +223,8 @@ check "the app bundle has a rendered Info.plist, binary and registration script"
     grep -q '<string>dev.folio.Folio</string>' '$out_dir/Folio.app/Contents/Info.plist' &&
     [ -f '$out_dir/Folio.app/Contents/MacOS/folio' ] &&
     [ -f '$out_dir/Folio.app/Contents/Resources/register-folio.sh' ]"
-check "a checksum file is written" grep -q 'Folio-1.2.3-macos-universal-UNSIGNED.dmg' "$out_dir/SHA256SUMS-UNSIGNED.txt"
+check "the checksum file holds the checksum line and nothing else" test \
+    "$(cat "$out_dir/SHA256SUMS-UNSIGNED.txt")" = "$(printf '0%.0s' {1..64})  Folio-1.2.3-macos-universal-UNSIGNED.dmg"
 
 new_sandbox; make_binary
 out_dir="$sandbox/out-signed"

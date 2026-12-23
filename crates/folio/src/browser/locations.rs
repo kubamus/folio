@@ -31,6 +31,7 @@ pub(super) struct Places {
 }
 
 struct Volume {
+    name: String,
     root: PathBuf,
     free: u64,
     total: u64,
@@ -120,11 +121,14 @@ impl Browser {
             let volumes = disks
                 .list()
                 .iter()
-                .map(|disk| Volume {
-                    root: disk.mount_point().to_owned(),
-                    free: disk.available_space(),
-                    total: disk.total_space(),
-                    removable: disk.is_removable(),
+                .filter_map(|disk| {
+                    Some(Volume {
+                        name: folio_platform::volume_name(disk.mount_point())?,
+                        root: disk.mount_point().to_owned(),
+                        free: disk.available_space(),
+                        total: disk.total_space(),
+                        removable: disk.is_removable(),
+                    })
                 })
                 .collect();
             (folders, volumes, read_pins(state_folder.as_deref()))
@@ -358,21 +362,24 @@ impl Browser {
         sidebar = sidebar.child(sidebar_heading("Drives", cx));
         for disk in &self.places.volumes {
             let mount = disk.root.clone();
-            let label = mount.display().to_string();
+            let label = disk.name.clone();
             let place = self.location(label.clone(), &mount, IconName::HardDrive, cx);
             let line =
                 h_flex()
                     .child(div().min_w_0().flex_1().child(place))
                     .when(disk.removable, |row| {
-                        let eject = Button::new(SharedString::from(format!("eject-{label}")))
-                            .ghost()
-                            .small()
-                            .accessibility_label(format!("Eject {label}"))
-                            .tooltip("Eject")
-                            .icon(Icon::new(IconName::Eject))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.eject(mount.clone(), cx)),
-                            );
+                        let eject =
+                            Button::new(SharedString::from(format!("eject-{}", mount.display())))
+                                .ghost()
+                                .small()
+                                .accessibility_label(format!("Eject {label}"))
+                                .tooltip("Eject")
+                                .icon(Icon::new(IconName::Eject))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.eject(mount.clone(), cx)
+                                    }),
+                                );
                         row.child(eject)
                     });
             let capacity = format!("{} free of {}", bytes(disk.free), bytes(disk.total));

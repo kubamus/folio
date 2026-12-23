@@ -144,7 +144,8 @@ sign_and_notarize_disk_image() {
 write_checksums() {
     (
         cd "$output_directory"
-        run shasum -a 256 "$(basename "$dmg_path")" > "SHA256SUMS$suffix.txt"
+        # Not through `run`: the command it prints would end up in the file.
+        shasum -a 256 "$(basename "$dmg_path")" > "SHA256SUMS$suffix.txt"
     )
 }
 

@@ -498,7 +498,12 @@ static PENDING_PROBES: AtomicUsize = AtomicUsize::new(0);
 /// keep a file system call blocked for a minute or more; at most eight such
 /// threads exist at a time. Safe to call from a worker thread.
 pub fn probe(path: &Path, timeout: Duration) -> Reachability {
-    probe_with(path, timeout, |path| std::fs::read_dir(path).map(drop))
+    probe_with(path, timeout, |path| {
+        // macOS lists a folder from its cache long after the server has gone.
+        #[cfg(target_os = "macos")]
+        folio_platform::contact_server(path)?;
+        std::fs::read_dir(path).map(drop)
+    })
 }
 
 /// [`probe`] with the file system call replaced, so tests can simulate a

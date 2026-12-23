@@ -232,6 +232,11 @@ async fn hidden_toggle_updates_an_existing_snapshot(cx: &mut TestAppContext) {
     });
 }
 
+const SELECT_ALL_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
 const UNDO_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-z"
 } else {
@@ -321,14 +326,7 @@ async fn range_selection_and_views_use_model_rows(cx: &mut TestAppContext) {
         w.press("shift-down", cx);
         w.press("shift-down", cx);
         assert_eq!(browser.read(cx).selection.count(), 3);
-        w.press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
+        w.press(SELECT_ALL_KEY, cx);
         assert_eq!(browser.read(cx).selection.count(), 15);
         w.press(
             if cfg!(target_os = "macos") {
@@ -1372,7 +1370,7 @@ async fn a_newer_search_replaces_the_pending_one_and_an_empty_field_clears_resul
     frame(cx, window, |w, cx| w.input("report", cx));
     // Typed again before the pause ended: only the newest text is searched.
     frame(cx, window, |w, cx| {
-        w.press("ctrl-a", cx);
+        w.press(SELECT_ALL_KEY, cx);
         w.input("notes", cx);
     });
     settle_search(cx);
@@ -1381,7 +1379,7 @@ async fn a_newer_search_replaces_the_pending_one_and_an_empty_field_clears_resul
             super::search::visible_names(browser.read(cx)),
             ["beta-notes.txt"]
         );
-        w.press("ctrl-a", cx);
+        w.press(SELECT_ALL_KEY, cx);
         w.press("backspace", cx);
     });
     settle_search(cx);
@@ -1537,11 +1535,14 @@ async fn saved_servers_show_whether_they_answer_and_never_block_the_listing(
     fs::write(root.path().join("local.txt"), b"x").unwrap();
     let connection = Connection::parse(r"\\nas.example\photos").unwrap();
     let id = connection.id();
+    // Only macOS uses the mount point: a share without one is not checked.
+    let mount = root.path().to_owned();
     cx.update(|cx| {
         AppState::ensure(cx);
         AppState::update(cx, |state| state.connections.add(connection));
         // An answer from a server that is down, with no real network use.
         crate::network_service::NetworkService::install_for_test(|_, _| Reachability::TimedOut, cx);
+        crate::network_service::NetworkService::connected(&id, mount.clone(), cx);
     });
     let (window, _) = open(root.path(), cx).await;
 
@@ -1571,6 +1572,7 @@ async fn saved_servers_show_whether_they_answer_and_never_block_the_listing(
             },
             cx,
         );
+        crate::network_service::NetworkService::connected(&id, mount, cx);
         crate::network_service::NetworkService::check_all_now(cx)
     })
     .detach();
@@ -1771,14 +1773,7 @@ async fn system_actions_only_apply_to_one_item_at_a_time(cx: &mut TestAppContext
     let (window, browser) = open(root.path(), cx).await;
 
     frame(cx, window, |window, cx| {
-        window.press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
+        window.press(SELECT_ALL_KEY, cx);
     });
     browser.update(cx, |browser, cx| {
         browser.execute_native_palette_command("native_share", cx);

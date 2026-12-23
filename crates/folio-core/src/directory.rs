@@ -1,7 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
-    fs::{self, DirEntry, ReadDir},
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -9,6 +8,20 @@ use std::{
 // A small first page keeps time to first results independent of directory size.
 // Completed pages can be shared with the UI while the reader fills the next one.
 const PAGE_SIZE: usize = 256;
+
+// macOS reads the hidden flag of every item along with the names. The other
+// systems use the standard library.
+#[cfg(target_os = "macos")]
+type FolderReader = folio_platform::FolderReader;
+#[cfg(not(target_os = "macos"))]
+type FolderReader = fs::ReadDir;
+
+fn read_folder(path: &Path) -> io::Result<FolderReader> {
+    #[cfg(target_os = "macos")]
+    return FolderReader::open(path);
+    #[cfg(not(target_os = "macos"))]
+    return fs::read_dir(path);
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
@@ -26,7 +39,24 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn read(entry: DirEntry) -> io::Result<Self> {
+    #[cfg(target_os = "macos")]
+    fn read(item: folio_platform::FolderItem) -> io::Result<Self> {
+        use folio_platform::FolderItemKind;
+        let kind = match item.kind {
+            FolderItemKind::Folder => EntryKind::Folder,
+            FolderItemKind::File => EntryKind::File,
+            FolderItemKind::Link => EntryKind::Link,
+            FolderItemKind::Other => EntryKind::Other,
+        };
+        Ok(Self {
+            name: item.name,
+            kind,
+            hidden: item.hidden,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read(entry: fs::DirEntry) -> io::Result<Self> {
         let name = entry.file_name();
         let kind = entry.file_type()?;
         let kind = if kind.is_symlink() {
@@ -55,10 +85,7 @@ impl Entry {
                 kind,
             )
         };
-        #[cfg(target_os = "macos")]
-        let hidden = name.as_encoded_bytes().starts_with(b".")
-            || folio_platform::is_hidden_item(Path::new(&name), &entry.metadata()?);
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(windows))]
         let hidden = name.as_encoded_bytes().starts_with(b".");
 
         Ok(Self { name, kind, hidden })
@@ -187,7 +214,7 @@ impl Directory {
 /// A blocking directory reader owned by a background worker.
 /// Dropping it closes the OS enumeration handle. No file contents are opened.
 pub struct Scan {
-    source: ReadDir,
+    source: FolderReader,
     directory: Directory,
     walk: Option<Traversal>,
 }
@@ -202,7 +229,7 @@ struct Traversal {
 impl Scan {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
-            source: fs::read_dir(path)?,
+            source: read_folder(path)?,
             directory: Directory::default(),
             walk: None,
         })
@@ -252,7 +279,7 @@ impl Scan {
             if let Ok(meta) = fs::symlink_metadata(&path)
                 && !folio_platform::is_redirect(&meta)
                 && !folio_platform::is_placeholder(&path, &meta)
-                && let Ok(next) = fs::read_dir(&path)
+                && let Ok(next) = read_folder(&path)
             {
                 walk.relative = relative;
                 self.source = next;
@@ -324,7 +351,7 @@ mod tests {
         fs::write(&path, b"report").unwrap();
         for hidden in [true, false] {
             folio_platform::set_hidden_attribute(&path, hidden).unwrap();
-            let entry = fs::read_dir(root.path()).unwrap().next().unwrap().unwrap();
+            let entry = read_folder(root.path()).unwrap().next().unwrap().unwrap();
             assert_eq!(Entry::read(entry).unwrap().is_hidden(), hidden);
             assert_eq!(
                 folio_platform::read_attributes(&path).unwrap().hidden,

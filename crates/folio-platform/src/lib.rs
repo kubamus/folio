@@ -571,6 +571,12 @@ pub fn run_helper(
     }
 }
 
+/// The name to show for the drive mounted at `root`: its path, such as `C:\`.
+#[cfg(not(target_os = "macos"))]
+pub fn volume_name(root: &Path) -> Option<String> {
+    Some(root.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,7 +623,13 @@ mod tests {
             NativeAction::OpenWith,
         ] {
             let error = native_action(action, &missing).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{action:?}");
+            // macOS has no Open With dialog, and says so whatever the path is.
+            let expected = if native_action_available(action) {
+                io::ErrorKind::NotFound
+            } else {
+                io::ErrorKind::Unsupported
+            };
+            assert_eq!(error.kind(), expected, "{action:?}");
         }
     }
 
